@@ -16,9 +16,10 @@ Fixes the same sys.modules issue as run_vtkviewer.py.
 import sys
 import os
 import json
+import math
 import re
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, colorchooser
 from pathlib import Path
 
 # FIX: Clear any cached VtkViewer modules that cause the frozen runpy warning
@@ -239,6 +240,153 @@ class MaterialManagementDialog:
             self.user_db.remove_material(name)
             self.refresh()
             self.app.update_user_material_list()
+
+
+SOLID_PARAMETERS = {
+    "Box": (("pX", "X (full length)"), ("pY", "Y (full length)"), ("pZ", "Z (full length)")),
+    "Tubs": (("pRMin", "Inner radius"), ("pRMax", "Outer radius"), ("pDz", "Z (full length)"),
+             ("pSPhi", "Start phi"), ("pDPhi", "Delta phi")),
+    "Cons": (("pRmin1", "Inner radius at -Z"), ("pRmax1", "Outer radius at -Z"),
+             ("pRmin2", "Inner radius at +Z"), ("pRmax2", "Outer radius at +Z"),
+             ("pDz", "Z (full length)"), ("pSPhi", "Start phi"), ("pDPhi", "Delta phi")),
+    "Sphere": (("pRmin", "Inner radius"), ("pRmax", "Outer radius"),
+               ("pSPhi", "Start phi"), ("pDPhi", "Delta phi"),
+               ("pSTheta", "Start theta"), ("pDTheta", "Delta theta")),
+    "Torus": (("pRmin", "Inner radius"), ("pRmax", "Outer radius"),
+              ("pRtor", "Swept radius"), ("pSPhi", "Start phi"), ("pDPhi", "Delta phi")),
+}
+
+
+def solid_parameter_text(value, registry):
+    """Use the same representation as the GDML writer for defines and expressions."""
+    from pyg4ometry.gdml import Writer
+    writer = Writer()
+    writer.registry = registry
+    return writer.getValueOrExpr(value)
+
+
+def edit_solid_parameters(registry, volume, parameters):
+    """Replace a volume's primitive solid without changing other solid references."""
+    from pyg4ometry import geant4 as g4
+    from pyg4ometry.gdml import Units
+    from pyg4ometry.visualisation import Mesh
+
+    solid = volume.solid
+    shape = type(solid).__name__
+    fields = SOLID_PARAMETERS[shape]
+    values = {}
+    evaluated = {}
+    for name, _ in fields:
+        text = parameters[name].strip()
+        if not text:
+            raise ValueError(f"{name} cannot be empty")
+        original = getattr(solid, name)
+        values[name] = original if text == solid_parameter_text(original, registry) else text
+        try:
+            evaluated[name] = float(solid.evaluateParameter(values[name]))
+        except Exception as exc:
+            raise ValueError(f"Invalid expression for {name}: {text}") from exc
+        if not math.isfinite(evaluated[name]):
+            raise ValueError(f"{name} must be finite")
+
+    if shape == "Box":
+        if any(evaluated[k] <= 0 for k in ("pX", "pY", "pZ")):
+            raise ValueError("Box lengths must be positive")
+    else:
+        if "pDz" in evaluated and evaluated["pDz"] <= 0:
+            raise ValueError("Z length must be positive")
+        pairs = (("pRMin", "pRMax"),) if shape == "Tubs" else (
+            (("pRmin1", "pRmax1"), ("pRmin2", "pRmax2")) if shape == "Cons"
+            else (("pRmin", "pRmax"),)
+        )
+        for inner, outer in pairs:
+            if evaluated[inner] < 0 or evaluated[outer] < 0 or evaluated[inner] > evaluated[outer]:
+                raise ValueError("Radii must be non-negative and inner radii cannot exceed outer radii")
+            if shape != "Cons" and evaluated[inner] == evaluated[outer]:
+                raise ValueError("Outer radius must exceed inner radius")
+        if shape == "Cons" and all(evaluated[inner] == evaluated[outer] for inner, outer in pairs):
+            raise ValueError("The cone must have nonzero thickness")
+        if shape == "Torus" and evaluated["pRtor"] <= evaluated["pRmax"]:
+            raise ValueError("Swept radius must exceed outer radius")
+        angle_unit = Units.unit(solid.aunit)
+        if not angle_unit:
+            raise ValueError(f"Unsupported angle unit: {solid.aunit}")
+        if not 0 < evaluated["pDPhi"] * angle_unit <= 2 * math.pi + 1e-12:
+            raise ValueError("Delta phi must be greater than zero and at most 360 degrees")
+        if shape == "Sphere":
+            start = evaluated["pSTheta"] * angle_unit
+            delta = evaluated["pDTheta"] * angle_unit
+            if start < 0 or delta <= 0 or start + delta > math.pi + 1e-12:
+                raise ValueError("Theta must lie between 0 and 180 degrees")
+
+    if all(values[name] is getattr(solid, name) for name, _ in fields):
+        return False
+
+    name = f"{solid.name}_edited"
+    suffix = 2
+    while name in registry.solidDict:
+        name = f"{solid.name}_edited_{suffix}"
+        suffix += 1
+    kwargs = {"lunit": solid.lunit, "addRegistry": False}
+    for attr in ("aunit", "nslice", "nstack"):
+        if hasattr(solid, attr):
+            kwargs[attr] = getattr(solid, attr)
+    new_solid = getattr(g4.solid, shape)(
+        name, *(values[key] for key, _ in fields), registry, **kwargs
+    )
+    new_mesh = Mesh(new_solid)
+    registry.addSolid(new_solid)
+    volume.solid = new_solid
+    volume.mesh = new_mesh
+    for lv in registry.logicalVolumeDict.values():
+        if hasattr(lv, "overlapChecked"):
+            lv.overlapChecked = False
+        mesh = getattr(lv, "mesh", None)
+        if mesh is not None:
+            mesh.overlapmeshes.clear()
+    return True
+
+
+class EditSolidDialog:
+    def __init__(self, parent, registry, volume):
+        self.registry = registry
+        self.volume = volume
+        self.result = False
+        solid = volume.solid
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title(f"Edit Solid - {volume.name}")
+        self.dialog.transient(parent)
+        self.dialog.grab_set()
+
+        frame = ttk.Frame(self.dialog, padding=10)
+        frame.pack(fill=tk.BOTH, expand=True)
+        units = f"Length: {solid.lunit}"
+        if hasattr(solid, "aunit"):
+            units += f"    Angle: {solid.aunit}"
+        ttk.Label(frame, text=f"{type(solid).__name__}    {units}").pack(anchor=tk.W, pady=5)
+        ttk.Label(frame, text="Values may be numbers or GDML expressions.").pack(anchor=tk.W)
+        self.variables = {}
+        for name, label in SOLID_PARAMETERS[type(solid).__name__]:
+            row = ttk.Frame(frame)
+            row.pack(fill=tk.X, pady=3)
+            ttk.Label(row, text=f"{label} ({name}):", width=28).pack(side=tk.LEFT)
+            variable = tk.StringVar(value=solid_parameter_text(getattr(solid, name), registry))
+            self.variables[name] = variable
+            ttk.Entry(row, textvariable=variable).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X, pady=10)
+        ttk.Button(buttons, text="Cancel", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(buttons, text="Apply", command=self.apply).pack(side=tk.RIGHT, padx=4)
+
+    def apply(self):
+        try:
+            self.result = edit_solid_parameters(
+                self.registry, self.volume, {name: var.get() for name, var in self.variables.items()}
+            )
+        except Exception as exc:
+            messagebox.showerror("Error", f"Failed to edit solid:\n{exc}", parent=self.dialog)
+            return
+        self.dialog.destroy()
 
 
 class InsertVolumeDialog:
@@ -1140,6 +1288,21 @@ class GDMLEditorApp:
         self.volume_material_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         self.apply_material_button = ttk.Button(mat_frame, text="Apply", command=self.apply_selected_material, state=tk.DISABLED)
         self.apply_material_button.pack(side=tk.LEFT)
+
+        colour_frame = ttk.Frame(prop_frame)
+        colour_frame.pack(fill=tk.X, pady=5)
+        ttk.Label(colour_frame, text="Color:", width=15, anchor=tk.W).pack(side=tk.LEFT)
+        self.volume_colour_var = tk.StringVar(value="")
+        ttk.Label(colour_frame, textvariable=self.volume_colour_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.choose_colour_button = ttk.Button(
+            colour_frame, text="Choose...", command=self.choose_volume_colour, state=tk.DISABLED
+        )
+        self.choose_colour_button.pack(side=tk.LEFT)
+
+        self.edit_solid_button = ttk.Button(
+            prop_frame, text="Edit Solid Parameters...", command=self.edit_selected_solid, state=tk.DISABLED
+        )
+        self.edit_solid_button.pack(anchor=tk.W, pady=5)
         
         # Additional info
         info_frame = ttk.LabelFrame(prop_frame, text="Additional Information", padding=10)
@@ -1546,6 +1709,60 @@ class GDMLEditorApp:
 
         self._update_viewer()
 
+    def choose_volume_colour(self):
+        selection = self.volume_tree.selection()
+        if not selection or not self.registry:
+            messagebox.showwarning("No Selection", "Please select a volume first")
+            return
+        volume = self.registry.logicalVolumeDict.get(selection[0])
+        if volume is None or not hasattr(volume, "material"):
+            messagebox.showerror("Unsupported Volume", "Select a logical volume to change its color.")
+            return
+
+        options = volume.visOptions
+        initial = self.volume_colour_var.get()
+        if not initial.startswith("#"):
+            initial = "#ffffff" if volume is self.world_lv else "#808080"
+        _, colour = colorchooser.askcolor(color=initial, parent=self.root, title="Choose Volume Color")
+        if colour is None:
+            return
+        try:
+            auxiliary = volume.auxiliary
+            if auxiliary is None:
+                auxiliary = []
+            elif not isinstance(auxiliary, (list, tuple)):
+                auxiliary = [auxiliary]
+            auxiliary = [aux for aux in auxiliary if aux.auxtype != "bds_vrgba"]
+            alpha = options.alpha if options is not None else 0.5
+            volume.setColour(colour, alpha=alpha)
+            volume.visOptions.randomColour = False
+            volume.auxiliary = auxiliary
+        except Exception as exc:
+            messagebox.showerror("Error", f"Failed to change volume color:\n{exc}")
+            return
+        self.modified = True
+        self.status_var.set(f"Updated color for {volume.name}")
+        self.on_volume_select(None)
+        self._update_viewer()
+
+    def edit_selected_solid(self):
+        selection = self.volume_tree.selection()
+        if not selection or not self.registry:
+            messagebox.showwarning("No Selection", "Please select a volume first")
+            return
+        volume = self.registry.logicalVolumeDict.get(selection[0])
+        solid = getattr(volume, "solid", None)
+        if solid is None or type(solid).__name__ not in SOLID_PARAMETERS:
+            messagebox.showerror("Unsupported Solid", "This solid type cannot be edited.")
+            return
+        dialog = EditSolidDialog(self.root, self.registry, volume)
+        self.root.wait_window(dialog.dialog)
+        if dialog.result:
+            self.modified = True
+            self.status_var.set(f"Updated solid parameters for {volume.name}")
+            self.on_volume_select(None)
+            self._update_viewer()
+
     def _format_solid_parameters(self, solid):
         """Return a human-friendly description of common solid parameters."""
         if solid is None:
@@ -1562,28 +1779,8 @@ class GDMLEditorApp:
             return f"  {name}: {val}"
 
         lines = []
-        if solid_type == 'Box':
-            for k in ('pX', 'pY', 'pZ'):
-                v = fmt(k)
-                if v:
-                    lines.append(v)
-        elif solid_type == 'Tubs':
-            for k in ('pRMin', 'pRMax', 'pDz', 'pSPhi', 'pDPhi'):
-                v = fmt(k)
-                if v:
-                    lines.append(v)
-        elif solid_type == 'Cons':
-            for k in ('pRMin1', 'pRMax1', 'pRMin2', 'pRMax2', 'pDz', 'pSPhi', 'pDPhi'):
-                v = fmt(k)
-                if v:
-                    lines.append(v)
-        elif solid_type == 'Sphere':
-            for k in ('pRMin', 'pRMax', 'pSPhi', 'pDPhi', 'pSTheta', 'pDTheta'):
-                v = fmt(k)
-                if v:
-                    lines.append(v)
-        elif solid_type == 'Torus':
-            for k in ('pRMin', 'pRMax', 'pRTor', 'pSPhi', 'pDPhi'):
+        if solid_type in SOLID_PARAMETERS:
+            for k, _ in SOLID_PARAMETERS[solid_type]:
                 v = fmt(k)
                 if v:
                     lines.append(v)
@@ -1621,6 +1818,11 @@ class GDMLEditorApp:
         
         if not lv:
             return
+
+        solid = getattr(lv, 'solid', None)
+        self.edit_solid_button.config(
+            state=tk.NORMAL if solid is not None and type(solid).__name__ in SOLID_PARAMETERS else tk.DISABLED
+        )
         
         # Update property display
         self.volume_name_var.set(volume_name)
@@ -1628,6 +1830,14 @@ class GDMLEditorApp:
         # Determine type
         if hasattr(lv, 'material'):
             self.volume_type_label.config(text="Logical Volume")
+            options = lv.visOptions
+            if options is None:
+                self.volume_colour_var.set("Default")
+            else:
+                self.volume_colour_var.set("#{:02x}{:02x}{:02x}".format(
+                    *(round(component * 255) for component in options.colour)
+                ))
+            self.choose_colour_button.config(state=tk.NORMAL)
             mat_name = lv.material.name if hasattr(lv.material, 'name') else str(lv.material)
             self._update_volume_material_dropdown()
             self.volume_material_var.set(mat_name)
@@ -1637,6 +1847,8 @@ class GDMLEditorApp:
             self.apply_material_button.config(state=tk.NORMAL)
         else:
             self.volume_type_label.config(text="Assembly Volume")
+            self.volume_colour_var.set("Not applicable")
+            self.choose_colour_button.config(state=tk.DISABLED)
             self._update_volume_material_dropdown()
             self.volume_material_var.set("")
             world_name = getattr(self.registry.getWorldVolume(), 'name', None) if hasattr(self.registry, 'getWorldVolume') else None
@@ -2122,6 +2334,9 @@ class GDMLEditorApp:
                     print("  Pan:      Middle mouse button")
                     print("  Clipping: Click and drag the plane widget")
                     print("  Toggle Clipping: Press 'c' key")
+                    print("  Toggle origin cross-section highlights: Press 'x' key")
+                    print("  Hide placement: Point at it and press 'h'")
+                    print("  Restore: Press 'u' to undo or 'v' to show all")
                     print("  Quit:     Press 'q' in the viewer window")
                     print("\n  AUTO-REFRESH: Enabled - viewer updates when you edit geometry")
                     print("="*60 + "\n")

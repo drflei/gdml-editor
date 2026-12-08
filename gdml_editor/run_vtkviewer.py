@@ -12,6 +12,7 @@ FEATURES:
   - Interactive 3D visualization
   - Material editing (GDML only)
   - Volume/material listing
+  - Hide and restore placements interactively
 
 USAGE:
     python -m gdml_editor.run_vtkviewer <geometry_file> [options]
@@ -338,6 +339,128 @@ def change_material(reg, volume_name, material_name):
     return True
 
 
+class PlacementVisibility:
+    """Track viewer-only visibility by physical placement name."""
+
+    def __init__(self, viewer):
+        self.viewer = viewer
+        self.hidden = set()
+        self.history = []
+        self.placement_props = {}
+        self.section_props = set()
+        self.sections_visible = True
+        add_mesh = viewer.addMesh
+
+        def tracked_add_mesh(pv_name, *args, **kwargs):
+            props = viewer.ren.GetViewProps()
+            before = props.GetNumberOfItems()
+            result = add_mesh(pv_name, *args, **kwargs)
+            created = [props.GetItemAsObject(i) for i in range(before, props.GetNumberOfItems())]
+            self.placement_props.setdefault(("placement", pv_name + "_actor"), []).extend(created)
+            for prop in created:
+                mapper = prop.GetMapper() if hasattr(prop, "GetMapper") else None
+                connection = mapper.GetInputConnection(0, 0) if mapper else None
+                if connection and connection.GetProducer().IsA("vtkCutter"):
+                    self.section_props.add(prop)
+            return result
+
+        viewer.addMesh = tracked_add_mesh
+
+    @staticmethod
+    def actor_key(actor):
+        name = getattr(actor, "name", None)
+        return ("placement", name) if name is not None else ("world", "")
+
+    def apply(self):
+        for actor in self.viewer.actors:
+            if self.actor_key(actor) in self.hidden:
+                actor.SetVisibility(False)
+        for key in self.hidden:
+            for prop in self.placement_props.get(key, ()):
+                prop.SetVisibility(False)
+        if not self.sections_visible:
+            for prop in self.section_props:
+                prop.SetVisibility(False)
+
+    def clear_scene(self):
+        self.placement_props.clear()
+        self.section_props.clear()
+
+    def toggle_sections(self):
+        self.sections_visible = not self.sections_visible
+        for key, props in self.placement_props.items():
+            for prop in props:
+                if prop in self.section_props:
+                    prop.SetVisibility(self.sections_visible and key not in self.hidden)
+        print(f"Cross-section highlights {'enabled' if self.sections_visible else 'disabled'}")
+
+    def restore(self, key):
+        for actor in self.viewer.actors:
+            if self.actor_key(actor) == key:
+                actor.SetVisibility(True)
+        for prop in self.placement_props.get(key, ()):
+            prop.SetVisibility(self.sections_visible or prop not in self.section_props)
+
+    def hide_at(self, x, y):
+        import vtk
+
+        picker = vtk.vtkPropPicker()
+        picker.PickFromListOn()
+        for actor in self.viewer.actors:
+            if actor.GetVisibility():
+                picker.AddPickList(actor)
+        picker.Pick(x, y, 0, self.viewer.ren)
+        actor = picker.GetActor()
+        if actor is None:
+            print("No volume under the pointer.")
+            return False
+        key = self.actor_key(actor)
+        self.hidden.add(key)
+        self.history.append(key)
+        self.apply()
+        print(f"Hidden: {key[1] if key[0] == 'placement' else 'world boundary'}")
+        return True
+
+    def undo(self):
+        if not self.history:
+            print("No hidden volumes to restore.")
+            return False
+        key = self.history.pop()
+        self.hidden.remove(key)
+        self.restore(key)
+        print(f"Restored: {key[1] if key[0] == 'placement' else 'world boundary'}")
+        return True
+
+    def show_all(self):
+        if not self.hidden:
+            return False
+        for key in self.hidden:
+            self.restore(key)
+        self.hidden.clear()
+        self.history.clear()
+        print("Restored all hidden volumes.")
+        return True
+
+
+def clear_viewer_geometry(viewer):
+    """Clear cached meshes as well as actors before rebuilding a changed scene."""
+    viewer.ren.RemoveAllViewProps()
+    for name in ("localmeshes", "localmeshesOverlap", "filters", "filtersOverlap",
+                 "physicalMapperMap", "physicalMapperMapOverlap",
+                 "physicalActorMap", "physicalActorMapOverlap"):
+        getattr(viewer, name).clear()
+    for name in ("actors", "actorsOverlap", "mappers", "mappersOverlap",
+                 "xcutters", "ycutters", "zcutters"):
+        getattr(viewer, name).clear()
+
+
+def apply_world_colour(viewer, world):
+    """Apply logical-volume color to the separately drawn world boundary."""
+    options = getattr(world, "visOptions", None)
+    if world.type == "logical" and options is not None:
+        viewer.actors[0].GetProperty().SetColor(*options.getColour())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="View geometry files with pyg4ometry VtkViewer (GDML, STL, STEP, FLUKA)",
@@ -412,7 +535,16 @@ if __name__ == "__main__":
     
     # Create VtkViewer and add geometry
     viewer = pyg4ometry.visualisation.VtkViewer()
+    visibility = PlacementVisibility(viewer)
     viewer.addLogicalVolume(world_lv)
+    apply_world_colour(viewer, world_lv)
+
+    controls_text = vtk.vtkTextActor()
+    controls_text.SetInput("H: hide under pointer   U: undo   V: show all   C: clipping   X: sections")
+    controls_text.SetPosition(10, 10)
+    controls_text.GetTextProperty().SetFontSize(15)
+    controls_text.GetTextProperty().SetColor(0, 0, 0)
+    viewer.ren.AddActor2D(controls_text)
     
     # Add clipping plane for sectioned view
     # Create a clipping plane along Z-axis
@@ -446,10 +578,22 @@ if __name__ == "__main__":
     planeWidget.AddObserver("InteractionEvent", updateClipPlane)
     planeWidget.On()
     
-    # Add keyboard callback to toggle clipping with 'c' key
+    # Add keyboard callbacks for clipping and placement visibility.
     def keyPressCallback(obj, event):
-        key = obj.GetKeySym()
-        if key == 'c' or key == 'C':
+        key = obj.GetKeySym().lower()
+        if key == 'h':
+            if visibility.hide_at(*obj.GetEventPosition()):
+                viewer.renWin.Render()
+        elif key == 'u':
+            if visibility.undo():
+                viewer.renWin.Render()
+        elif key == 'v':
+            if visibility.show_all():
+                viewer.renWin.Render()
+        elif key == 'x':
+            visibility.toggle_sections()
+            viewer.renWin.Render()
+        elif key == 'c':
             clipping_enabled[0] = not clipping_enabled[0]
             if clipping_enabled[0]:
                 # Enable clipping
@@ -469,6 +613,7 @@ if __name__ == "__main__":
     
     print("\nStarting interactive viewer...")
     print("Rotate: Left mouse | Zoom: Right mouse | Pan: Middle mouse")
+    print("Hover over a volume and press 'h' to hide; 'u' restores the last, 'v' restores all")
     print("Press 'q' in window to quit")
     
     # Configure render window
@@ -488,6 +633,9 @@ if __name__ == "__main__":
     print("  Pan:    Middle mouse button")
     print("  Clipping: Click and drag the plane widget")
     print("  Toggle Clipping: Press 'c' key")
+    print("  Toggle origin cross-section highlights: Press 'x' key")
+    print("  Hide placement: Point at it and press 'h'")
+    print("  Restore: Press 'u' to undo or 'v' to show all")
     print("  Quit:   Press 'q' in the window")
     if args.watch and file_format == 'gdml':
         print("\n  AUTO-REFRESH: Enabled - watching for file changes")
@@ -508,7 +656,6 @@ if __name__ == "__main__":
             try:
                 current_mtime = os.path.getmtime(geometry_file)
                 if current_mtime > watch_state['last_mtime']:
-                    watch_state['last_mtime'] = current_mtime
                     print(f"\n[{time.strftime('%H:%M:%S')}] File changed - reloading geometry...")
                     
                     # Reload geometry
@@ -517,10 +664,12 @@ if __name__ == "__main__":
                     watch_state['world_lv'] = watch_state['reg'].getWorldVolume()
                     
                     # Clear and rebuild scene
-                    viewer.ren.RemoveAllViewProps()
-                    viewer.actors = []
-                    viewer.mappers = []
+                    clear_viewer_geometry(viewer)
+                    visibility.clear_scene()
                     viewer.addLogicalVolume(watch_state['world_lv'])
+                    apply_world_colour(viewer, watch_state['world_lv'])
+                    visibility.apply()
+                    viewer.ren.AddActor2D(controls_text)
                     
                     # Reapply clipping if enabled
                     if clipping_enabled[0]:
@@ -529,6 +678,7 @@ if __name__ == "__main__":
                     
                     viewer.ren.ResetCamera()
                     viewer.renWin.Render()
+                    watch_state['last_mtime'] = current_mtime
                     print("✓ Geometry reloaded")
             except Exception as e:
                 print(f"Warning: Could not reload geometry: {e}")

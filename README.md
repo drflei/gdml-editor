@@ -10,7 +10,7 @@ A professional GUI application for editing GDML (Geometry Description Markup Lan
 
 ### 🎯 Core Functionality
 - **Visual GDML Editing**: Browse and modify GDML geometry files with an intuitive GUI
-- **Volume Properties**: Rename logical volumes, change materials, and inspect placements/solid parameters
+- **Volume Properties**: Rename logical volumes, change materials and colors, edit primitive solid parameters, and inspect placements
 - **VTK Visualization**: Integrated 3D geometry viewer
 - **NIST Database**: Access to 400+ Geant4/NIST materials
 - **Save/Load**: Read and write GDML files seamlessly
@@ -75,9 +75,19 @@ main()
 3. **Edit Properties** (right panel):
     - **Name**: edit and click **Rename**
     - **Material**: choose from the dropdown (existing registry + Geant4/NIST + user-defined) and click **Apply**
+    - **Color**: click **Choose...** to set the logical volume's viewer color.
+    - **Solid parameters**: click **Edit Solid Parameters...** to edit dimensions and angles of boxes, tubes, cones, spheres, and tori. Values use the solid's existing units and can be GDML expressions. Box and Z lengths are full lengths.
 4. **Save**: File → Save or Save As...
 
+Editing creates a new solid for the selected logical volume, so other volumes and solids sharing the original are unchanged. All placements of the selected logical volume use the new dimensions. Other solid types, including tessellated and Boolean solids, cannot be edited in this dialog.
+
+Colors apply to all placements of the logical volume and are saved as `bds_vrgba` GDML auxiliary metadata. Other GDML viewers may not interpret this visualization metadata.
+
 To view the geometry in 3D: View → View in VTK
+
+In the VTK window, point at a volume and press **H** to hide it, **U** to restore the most recently hidden volume, or **V** to show all hidden volumes. Hiding affects the selected physical placement (including repeated instances of that placement), not its daughters. It is temporary, does not change the GDML, and remains in effect while the viewer reloads geometry.
+
+Press **X** to toggle the colored origin cross-section highlights; **C** separately toggles the clipping plane.
 
 ## User-Defined Materials
 
