@@ -11,6 +11,7 @@ A professional GUI application for editing GDML (Geometry Description Markup Lan
 ### 🎯 Core Functionality
 - **Visual GDML Editing**: Browse and modify GDML geometry files with an intuitive GUI
 - **Volume Properties**: Rename logical volumes, change materials and colors, edit primitive solid parameters, and inspect placements
+- **Physical Volume tab**: Inspect, edit, insert, and remove individual placements of existing logical volumes
 - **VTK Visualization**: Integrated 3D geometry viewer
 - **NIST Database**: Access to 400+ Geant4/NIST materials
 - **Save/Load**: Read and write GDML files seamlessly
@@ -80,6 +81,8 @@ main()
 4. **Save**: File → Save or Save As...
 
 Editing creates a new solid for the selected logical volume, so other volumes and solids sharing the original are unchanged. All placements of the selected logical volume use the new dimensions. Other solid types, including tessellated and Boolean solids, cannot be edited in this dialog.
+
+The **Physical Volume** tab lists individual placements, even when they share a logical volume. Select one to edit its name, copy number, position, or rotation; existing units and GDML expressions are retained. The parent and logical volume are shown but cannot be changed after insertion. Scale is displayed and preserved. Click **New** to place an existing logical volume in a parent (position in mm, rotation in radians), or **Remove** to remove only the selected placement. Removal is blocked if it would invalidate a border surface. A placement belongs to its parent logical volume, so changes affect every instance of that parent. Replica, division, and parameterised volumes are not editable in this tab.
 
 Colors apply to all placements of the logical volume and are saved as `bds_vrgba` GDML auxiliary metadata. Other GDML viewers may not interpret this visualization metadata.
 
