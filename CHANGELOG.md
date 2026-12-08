@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-08
+
+### Added
+- Edit colors and supported primitive solid parameters for logical volumes.
+- Hide, restore, and show hidden physical placements in the VTK viewer.
+- Toggle colored origin cross-section highlights independently of the clipping plane.
+
 ## [1.0.8] - 2026-09-22
 
 ### Fixed
