@@ -1314,11 +1314,13 @@ class GDMLEditorApp:
         
         file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label="New", command=self.new_gdml)
         file_menu.add_command(label="Open GDML...", command=self.open_gdml)
         file_menu.add_command(label="Save", command=self.save_gdml, state=tk.DISABLED)
         file_menu.add_command(label="Save As...", command=self.save_as_gdml, state=tk.DISABLED)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.quit)
+        file_menu.add_command(label="Exit", command=self.exit_editor)
+        self.root.protocol("WM_DELETE_WINDOW", self.exit_editor)
         
         view_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="View", menu=view_menu)
@@ -1452,7 +1454,7 @@ class GDMLEditorApp:
         self._setup_physical_tab(physical_tab)
         
         # Status bar
-        self.status_var = tk.StringVar(value="Ready. Open a GDML file to begin.")
+        self.status_var = tk.StringVar(value="Ready. Create or open a GDML file to begin.")
         status_bar = ttk.Label(self.root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W)
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
@@ -1659,6 +1661,52 @@ class GDMLEditorApp:
         self.root.wait_window(dialog.dialog)
         self.update_user_material_list()
         
+    def _confirm_discard_changes(self):
+        return not self.modified or messagebox.askyesno(
+            "Unsaved changes", "Discard unsaved changes?", parent=self.root
+        )
+
+    def exit_editor(self):
+        if self._confirm_discard_changes():
+            self.root.quit()
+
+    def _enable_geometry_actions(self):
+        self.file_menu.entryconfig("Save", state=tk.NORMAL)
+        self.file_menu.entryconfig("Save As...", state=tk.NORMAL)
+        self.view_menu.entryconfig("View in VTK", state=tk.NORMAL)
+        self.edit_menu.entryconfig("Insert Volume...", state=tk.NORMAL)
+        self.edit_menu.entryconfig("Insert from GDML...", state=tk.NORMAL)
+        self.edit_menu.entryconfig("Delete Volume...", state=tk.NORMAL)
+        self.tools_menu.entryconfig("Check Overlaps...", state=tk.NORMAL)
+
+    def new_gdml(self):
+        """Create an untitled geometry containing only a default world."""
+        if not self._confirm_discard_changes():
+            return
+        try:
+            import pyg4ometry.geant4 as g4
+
+            registry = g4.Registry()
+            solid = g4.solid.Box("world_solid", 1000, 1000, 1000, registry, lunit="mm")
+            world = g4.LogicalVolume(solid, "G4_AIR", "world", registry)
+            registry.setWorld(world)
+        except Exception as exc:
+            messagebox.showerror("Error", f"Failed to create new geometry:\n{exc}", parent=self.root)
+            return
+
+        self.registry = registry
+        self.world_lv = world
+        self.gdml_file = None
+        self.modified = True
+        self.search_var.set("")
+        self.populate_volume_tree()
+        self.update_material_list()
+        self._enable_geometry_actions()
+        self.volume_tree.selection_set(world.name)
+        self.on_volume_select(None)
+        self.status_var.set("New geometry (unsaved)")
+        self._update_viewer()
+
     def open_gdml(self):
         """Open a GDML file using pyg4ometry Reader."""
         filename = filedialog.askopenfilename(
@@ -1668,7 +1716,8 @@ class GDMLEditorApp:
         
         if not filename:
             return
-        
+        if not self._confirm_discard_changes():
+            return
         self._load_gdml_file(filename)
     
     def _load_gdml_file(self, filename):
@@ -1678,8 +1727,6 @@ class GDMLEditorApp:
         
         try:
             import pyg4ometry.gdml as gdml
-            import pyg4ometry.geant4 as g4
-            
             # Use pyg4ometry's GDML reader
             reader = gdml.Reader(filename)
             self.registry = reader.getRegistry()
@@ -1689,17 +1736,13 @@ class GDMLEditorApp:
             self.modified = False
             
             # Update UI
+            self.search_var.set("")
             self.populate_volume_tree()
             self.update_material_list()
+            self.volume_tree.selection_set(self.world_lv.name)
+            self.on_volume_select(None)
             
-            # Enable menu items
-            self.file_menu.entryconfig("Save", state=tk.NORMAL)
-            self.file_menu.entryconfig("Save As...", state=tk.NORMAL)
-            self.view_menu.entryconfig("View in VTK", state=tk.NORMAL)
-            self.edit_menu.entryconfig("Insert Volume...", state=tk.NORMAL)
-            self.edit_menu.entryconfig("Insert from GDML...", state=tk.NORMAL)
-            self.edit_menu.entryconfig("Delete Volume...", state=tk.NORMAL)
-            self.tools_menu.entryconfig("Check Overlaps...", state=tk.NORMAL)
+            self._enable_geometry_actions()
             
             self.status_var.set(f"Loaded: {Path(filename).name}")
             messagebox.showinfo("Success", f"Successfully loaded {Path(filename).name}")
@@ -2260,8 +2303,8 @@ class GDMLEditorApp:
         if not filename:
             return
         
-        self.save_to_file(filename)
-        self.gdml_file = filename
+        if self.save_to_file(filename):
+            self.gdml_file = filename
     
     def _ensure_element_definitions(self):
         """Ensure all elements referenced by materials are properly defined.
@@ -2296,10 +2339,12 @@ class GDMLEditorApp:
             self.modified = False
             self.status_var.set(f"Saved: {Path(filename).name}")
             messagebox.showinfo("Success", f"Successfully saved to {Path(filename).name}")
+            return True
             
         except Exception as e:
             messagebox.showerror("Error", f"Failed to save file:\n{str(e)}")
             self.status_var.set("Error saving file")
+            return False
     
     def insert_volume(self):
         """Insert a new volume with CSG shape."""
@@ -2653,6 +2698,7 @@ class GDMLEditorApp:
                     print("VTK Viewer Controls:")
                     print("  Rotate:   Left mouse button")
                     print("  Zoom:     Right mouse button or scroll wheel")
+                    print("  Identify: Right-click a volume")
                     print("  Pan:      Middle mouse button")
                     print("  Clipping: Click and drag the plane widget")
                     print("  Toggle Clipping: Press 'c' key")

@@ -401,7 +401,7 @@ class PlacementVisibility:
         for prop in self.placement_props.get(key, ()):
             prop.SetVisibility(self.sections_visible or prop not in self.section_props)
 
-    def hide_at(self, x, y):
+    def pick_at(self, x, y):
         import vtk
 
         picker = vtk.vtkPropPicker()
@@ -410,7 +410,10 @@ class PlacementVisibility:
             if actor.GetVisibility():
                 picker.AddPickList(actor)
         picker.Pick(x, y, 0, self.viewer.ren)
-        actor = picker.GetActor()
+        return picker.GetActor()
+
+    def hide_at(self, x, y):
+        actor = self.pick_at(x, y)
         if actor is None:
             print("No volume under the pointer.")
             return False
@@ -440,6 +443,65 @@ class PlacementVisibility:
         self.history.clear()
         print("Restored all hidden volumes.")
         return True
+
+
+class VolumeNameDisplay:
+    """Identify a picked placement on a right-click, retaining right-drag zoom."""
+
+    def __init__(self, viewer, visibility, world):
+        import vtk
+
+        self.viewer = viewer
+        self.visibility = visibility
+        self.world = world
+        self.press_position = None
+        self.dragged = False
+        self.label = vtk.vtkTextActor()
+        self.label.SetPosition(10, 35)
+        self.label.GetTextProperty().SetFontSize(18)
+        self.label.GetTextProperty().SetColor(0, 0, 0)
+        self.label.PickableOff()
+        viewer.ren.AddViewProp(self.label)
+
+        style = viewer.iren.GetInteractorStyle()
+        style.AddObserver("RightButtonPressEvent", self.on_press)
+        style.AddObserver("RightButtonReleaseEvent", self.on_release)
+        viewer.iren.AddObserver("MouseMoveEvent", self.on_move, 1.0)
+
+    def on_press(self, style, event):
+        self.press_position = self.viewer.iren.GetEventPosition()
+        self.dragged = False
+        style.OnRightButtonDown()
+
+    def on_move(self, interactor, event):
+        if self.press_position is not None:
+            x, y = interactor.GetEventPosition()
+            px, py = self.press_position
+            if (x - px) ** 2 + (y - py) ** 2 > 9:
+                self.dragged = True
+
+    def on_release(self, style, event):
+        style.OnRightButtonUp()
+        self.on_move(self.viewer.iren, event)
+        if self.press_position is not None and not self.dragged:
+            actor = self.visibility.pick_at(*self.viewer.iren.GetEventPosition())
+            text = ""
+            if actor is not None:
+                name = getattr(actor, "name", None)
+                if name is None and self.world.type == "logical":
+                    text = f"Logical volume: {self.world.name} (world)"
+                elif name is not None and name.endswith("_actor"):
+                    placement = self.world.registry.physicalVolumeDict.get(name[:-6])
+                    if placement is not None:
+                        text = f"Logical volume: {placement.logicalVolume.name} | Placement: {placement.name}"
+            self.label.SetInput(text)
+            self.viewer.renWin.Render()
+        self.press_position = None
+
+    def set_world(self, world):
+        self.world = world
+        self.label.SetInput("")
+        self.viewer.ren.AddViewProp(self.label)
 
 
 def clear_viewer_geometry(viewer):
@@ -538,6 +600,7 @@ if __name__ == "__main__":
     visibility = PlacementVisibility(viewer)
     viewer.addLogicalVolume(world_lv)
     apply_world_colour(viewer, world_lv)
+    volume_name_display = VolumeNameDisplay(viewer, visibility, world_lv)
 
     controls_text = vtk.vtkTextActor()
     controls_text.SetInput("H: hide under pointer   U: undo   V: show all   C: clipping   X: sections")
@@ -630,6 +693,7 @@ if __name__ == "__main__":
     print("Controls:")
     print("  Rotate: Left mouse button")
     print("  Zoom:   Right mouse button or scroll wheel")
+    print("  Identify volume: Right-click without dragging")
     print("  Pan:    Middle mouse button")
     print("  Clipping: Click and drag the plane widget")
     print("  Toggle Clipping: Press 'c' key")
@@ -669,6 +733,7 @@ if __name__ == "__main__":
                     viewer.addLogicalVolume(watch_state['world_lv'])
                     apply_world_colour(viewer, watch_state['world_lv'])
                     visibility.apply()
+                    volume_name_display.set_world(watch_state['world_lv'])
                     viewer.ren.AddActor2D(controls_text)
                     
                     # Reapply clipping if enabled

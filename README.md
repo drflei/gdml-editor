@@ -71,7 +71,7 @@ main()
 
 ### Basic Workflow
 
-1. **Open GDML File**: File → Open GDML...
+1. **Start a geometry**: File → New creates an untitled world-only geometry; alternatively, use File → Open GDML...
 2. **Select Volume**: Click on volume in the tree
 3. **Edit Properties** (right panel):
     - **Name**: edit and click **Rename**
@@ -80,6 +80,8 @@ main()
     - **Solid parameters**: click **Edit Solid Parameters...** to edit dimensions and angles of boxes, tubes, cones, spheres, and tori. Values use the solid's existing units and can be GDML expressions. Box and Z lengths are full lengths.
 4. **Save**: File → Save or Save As...
 
+The default world is a 1000 × 1000 × 1000 mm box filled with `G4_AIR`. Its dimensions and material can be edited. A new geometry is not written until you save it.
+
 Editing creates a new solid for the selected logical volume, so other volumes and solids sharing the original are unchanged. All placements of the selected logical volume use the new dimensions. Other solid types, including tessellated and Boolean solids, cannot be edited in this dialog.
 
 The **Physical Volume** tab lists individual placements, even when they share a logical volume. Select one to edit its name, copy number, position, or rotation; existing units and GDML expressions are retained. The parent and logical volume are shown but cannot be changed after insertion. Scale is displayed and preserved. Click **New** to place an existing logical volume in a parent (position in mm, rotation in radians), or **Remove** to remove only the selected placement. Removal is blocked if it would invalidate a border surface. A placement belongs to its parent logical volume, so changes affect every instance of that parent. Replica, division, and parameterised volumes are not editable in this tab.
@@ -87,6 +89,8 @@ The **Physical Volume** tab lists individual placements, even when they share a 
 Colors apply to all placements of the logical volume and are saved as `bds_vrgba` GDML auxiliary metadata. Other GDML viewers may not interpret this visualization metadata.
 
 To view the geometry in 3D: View → View in VTK
+
+Right-click a volume to display its logical volume and physical placement names. Right-drag still zooms.
 
 In the VTK window, point at a volume and press **H** to hide it, **U** to restore the most recently hidden volume, or **V** to show all hidden volumes. Hiding affects the selected physical placement (including repeated instances of that placement), not its daughters. It is temporary, does not change the GDML, and remains in effect while the viewer reloads geometry.
 
