@@ -120,7 +120,7 @@ def test_physical_tab_workflow(monkeypatch, tmp_path):
         app.physical_vars["position"][0].set("12")
         app.physical_apply_button.invoke()
         assert registry.physicalVolumeDict["placement"].position.eval() == [12, 0, 0]
-        assert app.physical_tree.selection() == ("placement",)
+        assert app.volume_rows[app.volume_tree.selection()[0]] == ("pv", "placement", None)
         app.physical_vars["name"].set("renamed")
         app.physical_vars["copy"].set("5")
         app.physical_apply_button.invoke()
@@ -128,7 +128,87 @@ def test_physical_tab_workflow(monkeypatch, tmp_path):
         monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
         app.physical_remove_button.invoke()
         assert not registry.physicalVolumeDict
-        assert registry.logicalVolumeDict["child"] is child
+        assert "child" not in registry.logicalVolumeDict
         assert app.modified and len(updates) == 3
+    finally:
+        root.destroy()
+
+
+def test_last_placement_cascades_and_preserves_shared_definitions(tmp_path):
+    registry, world, child = geometry()
+    leaf = g4.LogicalVolume(g4.solid.Box("leaf_s", 1, 1, 1, registry),
+                            "G4_AIR", "leaf", registry)
+    shared = g4.LogicalVolume(g4.solid.Box("shared_s", 1, 1, 1, registry),
+                              "G4_AIR", "shared", registry)
+    parent_pv = g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "parent", world, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], leaf, "leaf_pv", child, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], shared, "nested_shared", child, registry)
+    remaining = g4.PhysicalVolume([0, 0, 0], [10, 0, 0], shared, "remaining", world, registry)
+
+    removed = gui.remove_physical_volume(registry, parent_pv)
+    assert {lv.name for lv in removed} == {"child", "leaf"}
+    assert set(registry.logicalVolumeDict) == {"world", "shared"}
+    assert registry.physicalVolumeDict == {"remaining": remaining}
+    assert world.daughterVolumes == [remaining]
+    assert registry.logicalVolumeUsageCountDict["shared"] == 1
+    assert registry.volumeTypeCountDict["physicalVolume"] == 1
+    assert registry.volumeTypeCountDict["logicalVolume"] == 2
+    assert registry.materialUsageCount["G4_AIR"] == 2
+    assert "child_s" in registry.solidDict
+
+    path = tmp_path / "removed.gdml"
+    writer = gdml.Writer()
+    writer.addDetector(registry)
+    writer.write(str(path))
+    reloaded = gdml.Reader(str(path)).getRegistry()
+    assert set(reloaded.logicalVolumeDict) == {"world", "shared"}
+    assert set(reloaded.physicalVolumeDict) == {"remaining"}
+
+
+def test_skin_surface_blocks_cascading_removal_without_mutation():
+    registry, world, child = geometry()
+    placement = g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "parent", world, registry)
+    optical = g4.solid.OpticalSurface("optical", "polished", "glisur",
+                                     "dielectric_dielectric", 1, registry)
+    g4.SkinSurface("skin", child, optical, registry)
+    with pytest.raises(ValueError, match="skin"):
+        gui.remove_physical_volume(registry, placement)
+    assert registry.logicalVolumeDict["child"] is child
+    assert registry.physicalVolumeDict["parent"] is placement
+    assert world.daughterVolumes == [placement]
+
+
+def test_replica_reference_keeps_logical_volume():
+    registry, world, child = geometry()
+    placement = g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "one", world, registry)
+    replica = g4.ReplicaVolume("copies", child, world, g4.ReplicaVolume.Axis.kXAxis,
+                               2, 10, registry=registry)
+    assert gui.remove_physical_volume(registry, placement) == []
+    assert registry.logicalVolumeDict["child"] is child
+    assert registry.physicalVolumeDict["copies"] is replica
+    assert registry.logicalVolumeUsageCountDict["child"] == 1
+
+
+def test_removal_confirmation_reports_cascade_and_cancel(monkeypatch, tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    monkeypatch.setattr(gui.Path, "home", lambda: tmp_path)
+    try:
+        registry, world, child = geometry()
+        placement = g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "one", world, registry)
+        app = gui.GDMLEditorApp(root)
+        app.registry, app.world_lv = registry, world
+        app.populate_volume_tree(select=("pv", "one", None))
+        messages = []
+        monkeypatch.setattr(gui.messagebox, "askyesno",
+                            lambda title, message, **kwargs: messages.append(message) or False)
+        app.physical_remove_button.invoke()
+        assert registry.physicalVolumeDict["one"] is placement
+        assert registry.logicalVolumeDict["child"] is child
+        assert "child" in messages[0] and "logical volume" in messages[0]
+        assert not app.modified
     finally:
         root.destroy()

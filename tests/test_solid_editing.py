@@ -114,7 +114,7 @@ def test_ui_edits_selected_volume(monkeypatch, tmp_path):
         registry.setWorld(world)
         app.registry, app.world_lv = registry, world
         app.populate_volume_tree()
-        app.volume_tree.selection_set("world")
+        app.volume_tree.selection_set(next(i for i, key in app.volume_rows.items() if key[0] == "world"))
         app.on_volume_select(None)
         assert str(app.edit_solid_button["state"]) == "normal"
 

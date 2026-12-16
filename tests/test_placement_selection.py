@@ -1,0 +1,134 @@
+"""Selection of placements and generated copies in the split editor."""
+
+import pytest
+
+tk = pytest.importorskip("tkinter")
+try:
+    from pyg4ometry import geant4 as g4, gdml
+except (ImportError, OSError) as exc:
+    pytest.skip(f"pyg4ometry is unavailable: {exc}", allow_module_level=True)
+
+import gdml_editor.gui as gui
+
+
+@pytest.fixture
+def editor(monkeypatch, tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    monkeypatch.setattr(gui.Path, "home", lambda: tmp_path)
+    app = gui.GDMLEditorApp(root)
+    registry = g4.Registry()
+    world = g4.LogicalVolume(g4.solid.Box("world_s", 100, 100, 100, registry),
+                             "G4_AIR", "world", registry)
+    child = g4.LogicalVolume(g4.solid.Box("child_s", 10, 10, 10, registry),
+                             "G4_AIR", "shared_lv", registry)
+    registry.setWorld(world)
+    app.registry, app.world_lv = registry, world
+    monkeypatch.setattr(app, "_update_viewer", lambda: None)
+    yield app, registry, world, child
+    root.destroy()
+
+
+def select(app, key):
+    iid = next(iid for iid, row_key in app.volume_rows.items() if row_key == key)
+    app.volume_tree.selection_set(iid)
+    app.on_volume_select(None)
+
+
+def test_distinct_placements_share_logical_editor_but_edit_independently(editor):
+    app, registry, world, child = editor
+    first = g4.PhysicalVolume([0, 0, 0], [1, 0, 0], child, "first", world, registry, copyNumber=3)
+    second = g4.PhysicalVolume([0, 0, 0], [2, 0, 0], child, "second", world, registry, copyNumber=7)
+    app.populate_volume_tree()
+    select(app, ("pv", "second", None))
+    assert app.volume_name_var.get() == "shared_lv"
+    assert app.physical_vars["name"].get() == "second"
+    assert app.physical_vars["copy"].get() == "7"
+    assert float(app.physical_vars["position"][0].get()) == 2
+    app.physical_vars["position"][0].set("8")
+    app.physical_apply_button.invoke()
+    assert second.position.eval()[0] == 8
+    assert first.position.eval()[0] == 1
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("pv", "second", None)
+
+    select(app, ("pv", "first", None))
+    app.volume_name_var.set("renamed_lv")
+    app.rename_button.invoke()
+    assert first.logicalVolume is second.logicalVolume
+    assert second.logicalVolume.name == "renamed_lv"
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("pv", "first", None)
+    assert app.volume_name_var.get() == "renamed_lv"
+    app.search_var.set("7")
+    assert list(app.volume_rows.values()) == [("pv", "second", None)]
+    select(app, ("pv", "second", None))
+    assert app.physical_vars["copy"].get() == "7"
+    app.search_var.set("no matching volume")
+    assert app.volume_name_var.get() == ""
+    assert str(app.physical_apply_button["state"]) == "disabled"
+
+
+def test_generated_copies_are_selectable_and_read_only(editor):
+    app, registry, world, child = editor
+    replica = g4.ReplicaVolume("replicas", child, world, g4.ReplicaVolume.Axis.kXAxis,
+                               3, 10, registry=registry)
+    transforms = [
+        [gdml.Rotation(f"r{i}", 0, 0, 0, "rad", registry, False),
+         gdml.Position(f"p{i}", i * 2, 0, 0, "cm", registry, False)]
+        for i in range(2)
+    ]
+    params = [g4.ParameterisedVolume.BoxDimensions(10 + i, 10, 10) for i in range(2)]
+    g4.ParameterisedVolume("param", child, world, 2, params, transforms, registry)
+    app.populate_volume_tree()
+    assert all(("pv", "replicas", i) in app.volume_rows.values() for i in range(3))
+    select(app, ("pv", "replicas", 2))
+    assert app.volume_name_var.get() == "shared_lv"
+    assert app.physical_vars["copy"].get() == "2"
+    assert float(app.physical_vars["position"][0].get()) == pytest.approx(replica.transforms[2][1][0])
+    assert "read-only" in app.physical_notice.get()
+    assert all(str(entry["state"]) == "disabled" for entry in app.physical_entries)
+    assert str(app.physical_apply_button["state"]) == "disabled"
+    select(app, ("pv", "param", 1))
+    assert app.physical_units["position"].get() == "Position (cm)"
+    assert float(app.physical_vars["position"][0].get()) == 2
+    select(app, ("world", None, None))
+    assert "no placement" in app.physical_notice.get()
+    assert app.physical_vars["name"].get() == ""
+
+
+def test_new_placement_form_survives_queued_selection_event(editor):
+    app, registry, world, child = editor
+    app.populate_volume_tree(select=("world", None, None))
+    app.new_physical_volume()
+    app.physical_vars["name"].set("new_copy")
+    app.root.update()
+    assert app.physical_creating
+    assert app.physical_vars["name"].get() == "new_copy"
+
+
+def test_division_copies_are_listed(editor):
+    app, registry, world, child = editor
+    for axis in ("pX", "pY", "pZ"):
+        setattr(world.solid, axis, gdml.Constant(f"world_{axis}", "100", registry))
+    division = g4.DivisionVolume("divisions", child, world,
+                                 g4.DivisionVolume.Axis.kXAxis, ndivisions=2, registry=registry)
+    app.populate_volume_tree()
+    select(app, ("pv", "divisions", 1))
+    assert app.physical_vars["copy"].get() == "1"
+    assert float(app.physical_vars["position"][0].get()) == pytest.approx(division.transforms[1][1][0])
+    assert str(app.physical_apply_button["state"]) == "disabled"
+
+
+def test_nested_replica_uses_outer_copy_transform(editor):
+    app, registry, world, child = editor
+    leaf = g4.LogicalVolume(g4.solid.Box("leaf_s", 2, 2, 2, registry),
+                            "G4_AIR", "leaf", registry)
+    g4.ReplicaVolume("inner", leaf, child, g4.ReplicaVolume.Axis.kYAxis, 2, 2, registry=registry)
+    outer = g4.ReplicaVolume("outer", child, world, g4.ReplicaVolume.Axis.kXAxis, 3, 10, registry=registry)
+    app.populate_volume_tree()
+    select(app, ("pv", "outer", 1))
+    assert float(app.physical_vars["position"][0].get()) == 0
+    assert float(app.physical_vars["position"][1].get()) == 0
+    assert len(outer.transforms) == 9

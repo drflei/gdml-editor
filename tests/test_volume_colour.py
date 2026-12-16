@@ -47,7 +47,7 @@ def test_colour_edit_saved_and_reloaded(tmp_path, monkeypatch):
         app = gui.GDMLEditorApp(root)
         app.registry, app.world_lv = registry, registry.getWorldVolume()
         app.populate_volume_tree()
-        app.volume_tree.selection_set("child")
+        app.volume_tree.selection_set(next(i for i, key in app.volume_rows.items() if key == ("pv", "child_pv", None)))
         app.on_volume_select(None)
         assert app.volume_colour_var.get() == "#1a334c"
         updates = []
@@ -83,7 +83,7 @@ def test_colour_edit_saved_and_reloaded(tmp_path, monkeypatch):
         assert not app.modified
         assert updates == [True]
 
-        app.volume_tree.selection_set("world")
+        app.volume_tree.selection_set(next(i for i, key in app.volume_rows.items() if key[0] == "world"))
         app.on_volume_select(None)
         assert app.volume_colour_var.get() == "Default"
         monkeypatch.setattr(gui.colorchooser, "askcolor", lambda **kwargs: ((51, 102, 153), "#336699"))

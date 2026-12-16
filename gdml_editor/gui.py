@@ -442,9 +442,13 @@ def edit_physical_volume(registry, pv, name, values, copy_number):
     return changed
 
 
-def remove_physical_volume(registry, pv):
+def plan_physical_volume_removal(registry, pv):
+    """Find the placements and unreferenced logical volumes removed together."""
+    from collections import Counter
+
     def reachable(skip=None):
         found = set()
+        logical = set()
         volumes = [registry.getWorldVolume()]
         visited = set()
         while volumes:
@@ -452,6 +456,7 @@ def remove_physical_volume(registry, pv):
             if id(volume) in visited:
                 continue
             visited.add(id(volume))
+            logical.add(id(volume))
             for daughter in volume.daughterVolumes:
                 if daughter is skip:
                     continue
@@ -459,22 +464,69 @@ def remove_physical_volume(registry, pv):
                 child = getattr(daughter, "logicalVolume", None)
                 if child is not None:
                     volumes.append(child)
-        return found
+        return found, logical
 
-    lost = reachable() - reachable(pv)
+    counts = Counter(id(item.logicalVolume) for item in registry.physicalVolumeDict.values())
+    placements = []
+    logical_volumes = []
+    pending = [pv]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        if registry.physicalVolumeDict.get(item.name) is not item or item not in item.motherVolume.daughterVolumes:
+            raise ValueError(f"Placement '{item.name}' is not consistently registered")
+        seen.add(id(item))
+        placements.append(item)
+        volume = item.logicalVolume
+        counts[id(volume)] -= 1
+        if counts[id(volume)] == 0 and volume is not registry.getWorldVolume():
+            if registry.logicalVolumeDict.get(volume.name) is not volume:
+                raise ValueError(f"Logical volume '{volume.name}' is not consistently registered")
+            logical_volumes.append(volume)
+            pending.extend(volume.daughterVolumes)
+
+    before_pv, before_lv = reachable()
+    after_pv, after_lv = reachable(pv)
+    lost_pv = before_pv - after_pv
+    lost_lv = before_lv - after_lv
+    removed_pv = {id(item) for item in placements}
+    removed_lv = {id(volume) for volume in logical_volumes}
     for surface in registry.surfaceDict.values():
         if getattr(surface, "type", None) == "bordersurface" and any(
-            id(ref) in lost or ref is pv for ref in (surface.physref1, surface.physref2)
+            id(ref) in lost_pv or id(ref) in removed_pv for ref in (surface.physref1, surface.physref2)
         ):
             raise ValueError(f"Cannot remove placement: border surface '{surface.name}' references it or an unreachable descendant")
-    pv.motherVolume.daughterVolumes.remove(pv)
-    daughters = pv.motherVolume._daughterVolumesDict
-    if daughters.get(pv.name) is pv:
-        del daughters[pv.name]
-    del registry.physicalVolumeDict[pv.name]
-    registry.logicalVolumeUsageCountDict[pv.logicalVolume.name] -= 1
-    registry.volumeTypeCountDict["physicalVolume"] -= 1
+        if getattr(surface, "type", None) == "skinsurface" and id(surface.volumeref) in (lost_lv | removed_lv):
+            raise ValueError(f"Cannot remove placement: skin surface '{surface.name}' references a removed or unreachable logical volume")
+    return placements, logical_volumes
+
+
+def remove_physical_volume(registry, pv):
+    placements, logical_volumes = plan_physical_volume_removal(registry, pv)
+    for item in placements:
+        item.motherVolume.daughterVolumes.remove(item)
+        daughters = item.motherVolume._daughterVolumesDict
+        if daughters.get(item.name) is item:
+            del daughters[item.name]
+        del registry.physicalVolumeDict[item.name]
+    for volume in logical_volumes:
+        del registry.logicalVolumeDict[volume.name]
+        registry.assemblyVolumeDict.pop(volume.name, None)
+    removed_names = {volume.name for volume in logical_volumes}
+    registry.logicalVolumeList[:] = [name for name in registry.logicalVolumeList if name not in removed_names]
+    registry.logicalVolumeUsageCountDict.clear()
+    for item in registry.physicalVolumeDict.values():
+        registry.logicalVolumeUsageCountDict[item.logicalVolume.name] += 1
+    registry.materialUsageCount.clear()
+    for volume in registry.logicalVolumeDict.values():
+        if volume.type == "logical":
+            registry.materialUsageCount[volume.material.name] += 1
+    registry.volumeTypeCountDict["physicalVolume"] = len(registry.physicalVolumeDict)
+    registry.volumeTypeCountDict["logicalVolume"] = len(registry.logicalVolumeDict)
     _invalidate_overlaps(registry)
+    return logical_volumes
 
 
 class EditSolidDialog:
@@ -983,6 +1035,7 @@ class InsertVolumeDialog:
             
             self.result = {
                 'name': vol_name,
+                'placement': pv_name,
                 'shape': shape_type,
                 'material': material_name
             }
@@ -1282,7 +1335,7 @@ class InsertGDMLDialog:
             if new_pv not in parent_lv.daughterVolumes:
                 parent_lv.daughterVolumes.append(new_pv)
 
-            self.result = {'name': ext_world.name}
+            self.result = {'name': ext_world.name, 'placement': pv_name}
             self.dialog.destroy()
 
         except Exception as e:
@@ -1357,7 +1410,7 @@ class GDMLEditorApp:
         left_frame = ttk.Frame(main_paned)
         main_paned.add(left_frame, weight=1)
         
-        ttk.Label(left_frame, text="Logical Volumes", font=('TkDefaultFont', 10, 'bold')).pack(pady=5)
+        ttk.Label(left_frame, text="Physical Volumes", font=('TkDefaultFont', 10, 'bold')).pack(pady=5)
         
         # Search box
         search_frame = ttk.Frame(left_frame)
@@ -1374,11 +1427,17 @@ class GDMLEditorApp:
         scrollbar = ttk.Scrollbar(tree_frame)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         
-        self.volume_tree = ttk.Treeview(tree_frame, yscrollcommand=scrollbar.set, 
-                                        columns=('Material',), selectmode='browse')
-        self.volume_tree.heading('#0', text='Volume Name')
-        self.volume_tree.heading('Material', text='Material')
-        self.volume_tree.column('Material', width=200)
+        self.volume_tree = ttk.Treeview(tree_frame, yscrollcommand=scrollbar.set,
+                                        columns=('copy', 'logical', 'parent'), selectmode='browse')
+        self.volume_tree.heading('#0', text='Placement')
+        self.volume_tree.heading('copy', text='Copy')
+        self.volume_tree.heading('logical', text='Logical volume')
+        self.volume_tree.heading('parent', text='Parent')
+        self.volume_tree.column('#0', width=150)
+        self.volume_tree.column('copy', width=55, stretch=False)
+        self.volume_tree.column('logical', width=130)
+        self.volume_tree.column('parent', width=130)
+        self.volume_rows = {}
         self.volume_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.volume_tree.yview)
         
@@ -1388,15 +1447,15 @@ class GDMLEditorApp:
         right_frame = ttk.Frame(main_paned)
         main_paned.add(right_frame, weight=1)
         
-        notebook = ttk.Notebook(right_frame)
-        notebook.pack(fill=tk.BOTH, expand=True)
-        logical_tab = ttk.Frame(notebook)
-        physical_tab = ttk.Frame(notebook)
-        notebook.add(logical_tab, text="Logical Volume")
-        notebook.add(physical_tab, text="Physical Volume")
+        properties = ttk.PanedWindow(right_frame, orient=tk.VERTICAL)
+        properties.pack(fill=tk.BOTH, expand=True)
+        logical_tab = ttk.Frame(properties)
+        physical_tab = ttk.Frame(properties)
+        properties.add(logical_tab, weight=1)
+        properties.add(physical_tab, weight=1)
         
         # Properties display
-        prop_frame = ttk.LabelFrame(logical_tab, text="Current Properties", padding=10)
+        prop_frame = ttk.LabelFrame(logical_tab, text="Logical Volume Definition", padding=10)
         prop_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # Volume name
@@ -1451,7 +1510,7 @@ class GDMLEditorApp:
         info_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.info_text.config(yscrollcommand=info_scroll.set)
 
-        self._setup_physical_tab(physical_tab)
+        self._setup_physical_panel(physical_tab)
         
         # Status bar
         self.status_var = tk.StringVar(value="Ready. Create or open a GDML file to begin.")
@@ -1462,31 +1521,15 @@ class GDMLEditorApp:
         self._cached_nist_materials = None
         self.user_material_db = UserMaterialDatabase()
 
-    def _setup_physical_tab(self, tab):
-        frame = ttk.Frame(tab, padding=10)
+    def _setup_physical_panel(self, tab):
+        frame = ttk.LabelFrame(tab, text="Placement Properties", padding=8)
         frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text="Physical placements").pack(anchor=tk.W)
-        tree_frame = ttk.Frame(frame)
-        tree_frame.pack(fill=tk.BOTH, expand=True)
-        scrollbar = ttk.Scrollbar(tree_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.physical_tree = ttk.Treeview(
-            tree_frame, columns=("mother", "child"), selectmode="browse", height=7,
-            yscrollcommand=scrollbar.set
-        )
-        self.physical_tree.heading("#0", text="Placement")
-        self.physical_tree.heading("mother", text="Parent")
-        self.physical_tree.heading("child", text="Logical volume")
-        self.physical_tree.column("#0", width=140)
-        self.physical_tree.column("mother", width=120)
-        self.physical_tree.column("child", width=120)
-        self.physical_tree.pack(fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.physical_tree.yview)
-        self.physical_tree.bind("<<TreeviewSelect>>", self.on_physical_select)
-
-        form = ttk.LabelFrame(frame, text="Placement properties", padding=8)
+        self.physical_notice = tk.StringVar(value="Select a placement.")
+        ttk.Label(frame, textvariable=self.physical_notice).pack(anchor=tk.W)
+        form = ttk.Frame(frame)
         form.pack(fill=tk.X, pady=5)
         self.physical_vars = {}
+        self.physical_entries = []
         for row, (key, label) in enumerate((
             ("name", "Name"), ("mother", "Parent"), ("child", "Logical volume"),
             ("copy", "Copy number"),
@@ -1498,6 +1541,7 @@ class GDMLEditorApp:
                 setattr(self, f"physical_{key}_combo", widget)
             else:
                 widget = ttk.Entry(form, textvariable=var)
+                self.physical_entries.append(widget)
             widget.grid(row=row, column=1, columnspan=3, sticky=tk.EW, padx=5)
         self.physical_units = {}
         for row, kind in enumerate(("position", "rotation"), start=4):
@@ -1505,7 +1549,9 @@ class GDMLEditorApp:
             ttk.Label(form, textvariable=unit).grid(row=row, column=0, sticky=tk.W)
             self.physical_vars[kind] = [tk.StringVar() for _ in range(3)]
             for col, var in enumerate(self.physical_vars[kind], start=1):
-                ttk.Entry(form, textvariable=var, width=10).grid(row=row, column=col, padx=2)
+                entry = ttk.Entry(form, textvariable=var, width=10)
+                entry.grid(row=row, column=col, padx=2)
+                self.physical_entries.append(entry)
         self.physical_scale_var = tk.StringVar(value="Scale: not set")
         ttk.Label(form, textvariable=self.physical_scale_var).grid(
             row=6, column=0, columnspan=4, sticky=tk.W
@@ -1520,15 +1566,16 @@ class GDMLEditorApp:
         self.physical_remove_button.pack(side=tk.LEFT, padx=2)
         self.physical_editing = None
         self.physical_creating = False
+        self._displayed_selection = None
 
-    def refresh_physical_volumes(self, select=None):
-        previous = select or self.physical_editing
-        self.physical_tree.delete(*self.physical_tree.get_children())
+    def clear_physical_properties(self):
         self.physical_editing = None
         self.physical_creating = False
         self.physical_apply_button.config(state=tk.DISABLED)
         self.physical_remove_button.config(state=tk.DISABLED)
         self.physical_new_button.config(state=tk.NORMAL if self.registry else tk.DISABLED)
+        for entry in self.physical_entries:
+            entry.config(state="disabled")
         for var in (self.physical_vars["name"], self.physical_vars["mother"],
                     self.physical_vars["child"], self.physical_vars["copy"]):
             var.set("")
@@ -1539,47 +1586,62 @@ class GDMLEditorApp:
         self.physical_scale_var.set("Scale: not set")
         self.physical_mother_combo.config(state="disabled")
         self.physical_child_combo.config(state="disabled")
-        if not self.registry:
-            return
-        for name, pv in sorted(self.registry.physicalVolumeDict.items()):
-            if getattr(pv, "type", None) == "placement":
-                self.physical_tree.insert("", tk.END, iid=name, text=name,
-                                          values=(pv.motherVolume.name, pv.logicalVolume.name))
-        if previous and self.physical_tree.exists(previous):
-            self.physical_tree.selection_set(previous)
-            self.on_physical_select(None)
 
-    def on_physical_select(self, event):
-        selection = self.physical_tree.selection()
-        if not selection or not self.registry:
+    def show_physical_properties(self, pv, copy_index):
+        self.clear_physical_properties()
+        if pv is None:
+            self.physical_notice.set("World or unplaced logical volume: no placement.")
             return
-        pv = self.registry.physicalVolumeDict[selection[0]]
-        self.physical_editing = pv.name
-        self.physical_creating = False
+        is_placement = pv.type == "placement"
+        self.physical_notice.set(
+            "Editing this placement affects every instance of its parent logical volume."
+            if is_placement else f"{pv.type.capitalize()} copy: read-only."
+        )
+        self.physical_editing = pv.name if is_placement else None
         for key, value in (("name", pv.name), ("mother", pv.motherVolume.name),
-                           ("child", pv.logicalVolume.name), ("copy", str(pv.copyNumber))):
+                           ("child", pv.logicalVolume.name),
+                           ("copy", str(pv.copyNumber if is_placement else copy_index))):
             self.physical_vars[key].set(value)
+        transform_index = copy_index
+        if pv.type == "replica":
+            from pyg4ometry.gdml.Defines import evaluateToFloat
+
+            count = int(evaluateToFloat(self.registry, pv.nreplicas))
+            transform_index *= len(pv.transforms) // count
         for kind in ("position", "rotation"):
-            vector = getattr(pv, kind)
-            self.physical_units[kind].set(f"{kind.capitalize()} ({vector.unit})")
-            for axis, var in zip("xyz", self.physical_vars[kind]):
-                var.set(solid_parameter_text(getattr(vector, axis), self.registry))
-        scale = pv.scale
+            vector = getattr(pv, kind) if is_placement else pv.transforms[transform_index][
+                1 if kind == "position" else 0
+            ]
+            if is_placement or hasattr(vector, "unit"):
+                unit = vector.unit
+                values = [solid_parameter_text(getattr(vector, axis), self.registry) for axis in "xyz"]
+            else:
+                unit = "mm" if kind == "position" else "rad"
+                values = [str(value) for value in vector]
+            self.physical_units[kind].set(f"{kind.capitalize()} ({unit})")
+            for var, value in zip(self.physical_vars[kind], values):
+                var.set(value)
+        scale = getattr(pv, "scale", None) if is_placement else None
         self.physical_scale_var.set(
             "Scale: " + (", ".join(solid_parameter_text(getattr(scale, axis), self.registry)
                                     for axis in "xyz") if scale is not None else "not set")
         )
         self.physical_mother_combo.config(state="disabled")
         self.physical_child_combo.config(state="disabled")
-        self.physical_apply_button.config(state=tk.NORMAL, text="Apply")
-        self.physical_remove_button.config(state=tk.NORMAL)
+        if is_placement:
+            for entry in self.physical_entries:
+                entry.config(state="normal")
+            self.physical_apply_button.config(state=tk.NORMAL, text="Apply")
+            self.physical_remove_button.config(state=tk.NORMAL)
 
     def new_physical_volume(self):
         if not self.registry:
             return
-        self.physical_tree.selection_remove(self.physical_tree.selection())
         self.physical_editing = None
         self.physical_creating = True
+        self.physical_notice.set("Create a new placement.")
+        for entry in self.physical_entries:
+            entry.config(state="normal")
         names = sorted(self.registry.logicalVolumeDict)
         for combo in (self.physical_mother_combo, self.physical_child_combo):
             combo.config(values=names, state="readonly")
@@ -1622,17 +1684,27 @@ class GDMLEditorApp:
         if changed:
             self.modified = True
             self.status_var.set(f"Updated physical volume: {name}")
-            self.refresh_volume_tree()
-            self.refresh_physical_volumes(select=name)
+            self.search_var.set("")
+            self.refresh_volume_tree(select=("pv", name, None))
             self._update_viewer()
 
     def remove_selected_physical_volume(self):
         if not self.registry or not self.physical_editing:
             return
         pv = self.registry.physicalVolumeDict[self.physical_editing]
+        try:
+            placements, logical_volumes = plan_physical_volume_removal(self.registry, pv)
+        except ValueError as exc:
+            messagebox.showerror("Cannot remove placement", str(exc), parent=self.root)
+            return
+        detail = "The logical volume is retained because it has other placements."
+        if logical_volumes:
+            names = ", ".join(volume.name for volume in logical_volumes)
+            detail = (f"This also removes {len(logical_volumes)} unplaced logical volume(s): {names}."
+                      f"\nTotal placements removed: {len(placements)}.")
         if not messagebox.askyesno(
             "Remove placement", f"Remove physical volume '{pv.name}'?\n\n"
-            "The logical volume and its other placements will not be deleted.", parent=self.root
+            f"{detail}", parent=self.root
         ):
             return
         name = pv.name
@@ -1643,7 +1715,7 @@ class GDMLEditorApp:
             return
         self.modified = True
         self.status_var.set(f"Removed physical volume: {name}")
-        self.refresh_volume_tree()
+        self.refresh_volume_tree(select=("world", None, None))
         self._update_viewer()
 
     def update_user_material_list(self):
@@ -1699,11 +1771,9 @@ class GDMLEditorApp:
         self.gdml_file = None
         self.modified = True
         self.search_var.set("")
-        self.populate_volume_tree()
+        self.populate_volume_tree(select=("world", None, None))
         self.update_material_list()
         self._enable_geometry_actions()
-        self.volume_tree.selection_set(world.name)
-        self.on_volume_select(None)
         self.status_var.set("New geometry (unsaved)")
         self._update_viewer()
 
@@ -1737,10 +1807,8 @@ class GDMLEditorApp:
             
             # Update UI
             self.search_var.set("")
-            self.populate_volume_tree()
+            self.populate_volume_tree(select=("world", None, None))
             self.update_material_list()
-            self.volume_tree.selection_set(self.world_lv.name)
-            self.on_volume_select(None)
             
             self._enable_geometry_actions()
             
@@ -1754,107 +1822,61 @@ class GDMLEditorApp:
             messagebox.showerror("Error", f"Failed to load GDML file:\n{str(e)}")
             self.status_var.set("Error loading file")
             
-    def populate_volume_tree(self):
-        """Populate the volume tree with hierarchical structure."""
+    def populate_volume_tree(self, select=None):
+        """List physical placements and individually selectable generated copies."""
+        from pyg4ometry.gdml.Defines import evaluateToFloat
+
+        old_selection = self.volume_tree.selection()
+        previous = select or (self.volume_rows.get(old_selection[0]) if old_selection else None)
         self.volume_tree.delete(*self.volume_tree.get_children())
-        self.refresh_physical_volumes()
-        
+        self.volume_rows.clear()
+        self.clear_physical_properties()
         if not self.registry:
             return
 
-        # Always resolve the world LV name and then use the registry dict as the canonical LV store.
-        world_lv = self.registry.getWorldVolume() if hasattr(self.registry, "getWorldVolume") else None
-        world_name = getattr(world_lv, "name", None) if world_lv is not None else None
-        if not world_name:
-            return
+        self.world_lv = self.registry.getWorldVolume()
+        search = self.search_var.get().strip().lower()
 
-        self.world_lv = self.registry.logicalVolumeDict.get(world_name, world_lv)
-        if not self.world_lv:
-            return
-
-        # Build hierarchy from the registry, but be tolerant:
-        # - Some operations update `lv.daughterVolumes` reliably.
-        # - Others are only reliably reflected in `registry.physicalVolumeDict`.
-        # We merge both sources (by LV names) so the UI refresh always matches the current registry.
-        from collections import defaultdict
-
-        children_by_mother: dict[str, set[str]] = defaultdict(set)
-
-        # 1) From physicalVolumeDict
-        for pv in getattr(self.registry, "physicalVolumeDict", {}).values():
-            mother_obj = getattr(pv, "motherVolume", None)
-            if mother_obj is None:
-                mother_obj = getattr(pv, "motherLogicalVolume", None)
-
-            if isinstance(mother_obj, str):
-                mother = mother_obj
-            else:
-                mother = getattr(mother_obj, "name", None) if mother_obj is not None else None
-
-            child_obj = getattr(pv, "logicalVolume", None)
-            if isinstance(child_obj, str):
-                child = child_obj
-            else:
-                child = getattr(child_obj, "name", None) if child_obj is not None else None
-
-            if mother and child:
-                children_by_mother[mother].add(child)
-
-        # 2) From each LV's daughterVolumes
-        for mother_name, mother_lv in getattr(self.registry, "logicalVolumeDict", {}).items():
-            for pv in getattr(mother_lv, "daughterVolumes", []) or []:
-                child_obj = getattr(pv, "logicalVolume", None)
-                child = getattr(child_obj, "name", None) if child_obj is not None else None
-                if child:
-                    children_by_mother[mother_name].add(child)
-
-        def add_lv_by_name(lv_name: str, parent_item: str, visited: set[str]):
-            if lv_name in visited:
+        def add_row(key, label, copy, logical, parent):
+            if search and not any(search in str(value).lower() for value in (label, copy, logical, parent)):
                 return
-            visited.add(lv_name)
+            iid = f"row{len(self.volume_rows)}"
+            self.volume_rows[iid] = key
+            self.volume_tree.insert("", tk.END, iid=iid, text=label, values=(copy, logical, parent))
 
-            lv = self.registry.logicalVolumeDict.get(lv_name)
-            if lv and hasattr(lv, "material") and lv.material:
-                mat_name = lv.material.name if hasattr(lv.material, "name") else str(lv.material)
+        add_row(("world", None, None), f"{self.world_lv.name} (world)", "", self.world_lv.name, "")
+        placed = {self.world_lv.name}
+        for name, pv in sorted(self.registry.physicalVolumeDict.items()):
+            placed.add(pv.logicalVolume.name)
+            if pv.type == "placement":
+                add_row(("pv", name, None), name, pv.copyNumber, pv.logicalVolume.name, pv.motherVolume.name)
             else:
-                mat_name = "(Assembly)"
+                count = len(pv.transforms)
+                if pv.type == "replica":
+                    count = min(count, int(evaluateToFloat(self.registry, pv.nreplicas)))
+                for index in range(count):
+                    add_row(("pv", name, index), f"{name} ({pv.type})", index,
+                            pv.logicalVolume.name, pv.motherVolume.name)
+        for name in sorted(set(self.registry.logicalVolumeDict) - placed):
+            add_row(("logical", name, None), f"{name} (unplaced)", "", name, "")
 
-            item_id = self.volume_tree.insert(parent_item, 'end', lv_name, text=lv_name, values=(mat_name,))
+        selected = next((iid for iid, key in self.volume_rows.items() if key == previous), None)
+        if selected is not None:
+            self.volume_tree.selection_set(selected)
+            self.volume_tree.see(selected)
+            self.on_volume_select(None)
+        elif not self.volume_tree.selection():
+            self.clear_logical_properties()
 
-            for child_name in sorted(children_by_mother.get(lv_name, set()), key=lambda s: s.lower()):
-                add_lv_by_name(child_name, item_id, visited)
-
-        add_lv_by_name(world_name, '', set())
-    
-    def refresh_volume_tree(self):
-        """Alias for populate_volume_tree - refreshes the tree display."""
-        self.populate_volume_tree()
+    def refresh_volume_tree(self, select=None):
+        self.populate_volume_tree(select=select)
     
     def filter_volumes(self, *args):
         """Filter volumes based on search text."""
         if not self.registry or not self.world_lv:
             return
         
-        search_text = (self.search_var.get() or "").strip().lower()
-        
-        if not search_text:
-            # No filter - show full hierarchy
-            self.populate_volume_tree()
-            return
-        
-        # Filter mode - show flat list of matching volumes
-        self.volume_tree.delete(*self.volume_tree.get_children())
-        
-        for name, lv in sorted(self.registry.logicalVolumeDict.items()):
-            if search_text not in name.lower():
-                continue
-                
-            if hasattr(lv, 'material') and lv.material:
-                mat_name = lv.material.name if hasattr(lv.material, 'name') else str(lv.material)
-            else:
-                mat_name = "(Assembly)"
-            
-            self.volume_tree.insert('', 'end', name, text=name, values=(mat_name,))
+        self.populate_volume_tree()
     
     def update_material_list(self):
         """Update the material dropdown list."""
@@ -1965,8 +1987,8 @@ class GDMLEditorApp:
             messagebox.showwarning("No Selection", "Please select a volume first")
             return
 
-        volume_name = selection[0]
-        lv = self.registry.logicalVolumeDict.get(volume_name)
+        lv = self.selected_logical_volume()
+        volume_name = lv.name if lv else ""
         if not lv or not hasattr(lv, 'material'):
             messagebox.showerror("Error", "Selected volume cannot have material changed")
             return
@@ -2007,10 +2029,6 @@ class GDMLEditorApp:
                 messagebox.showerror("Error", f"Failed to assign material '{new_material}' to {volume_name}:\n{e2}")
                 return
 
-        # Update tree row material column
-        if self.volume_tree.exists(volume_name):
-            self.volume_tree.item(volume_name, values=(new_material,))
-
         self.modified = True
         self.status_var.set(f"✓ Changed {volume_name}: {old_material} → {new_material}")
         self._update_viewer()
@@ -2028,7 +2046,11 @@ class GDMLEditorApp:
             messagebox.showwarning("No Selection", "Please select a volume to rename")
             return
 
-        old_name = selection[0]
+        lv = self.selected_logical_volume()
+        if lv is None:
+            messagebox.showerror("Error", "Selected volume not found")
+            return
+        old_name = lv.name
         new_name = (self.volume_name_var.get() or "").strip()
         if not new_name:
             messagebox.showerror("Error", "New volume name cannot be empty")
@@ -2063,15 +2085,10 @@ class GDMLEditorApp:
         self.status_var.set(f"✓ Renamed volume: {old_name} → {new_name}")
 
         # Refresh UI + select the renamed item
-        self.refresh_volume_tree()
-        if self.volume_tree.exists(new_name):
-            iid = new_name
-            while iid:
-                self.volume_tree.item(iid, open=True)
-                iid = self.volume_tree.parent(iid)
-            self.volume_tree.selection_set(new_name)
-            self.volume_tree.see(new_name)
-
+        selected_key = self.volume_rows.get(selection[0])
+        if selected_key and selected_key[0] == "logical":
+            selected_key = ("logical", new_name, None)
+        self.refresh_volume_tree(select=selected_key)
         self._update_viewer()
 
     def choose_volume_colour(self):
@@ -2079,7 +2096,7 @@ class GDMLEditorApp:
         if not selection or not self.registry:
             messagebox.showwarning("No Selection", "Please select a volume first")
             return
-        volume = self.registry.logicalVolumeDict.get(selection[0])
+        volume = self.selected_logical_volume()
         if volume is None or not hasattr(volume, "material"):
             messagebox.showerror("Unsupported Volume", "Select a logical volume to change its color.")
             return
@@ -2115,7 +2132,7 @@ class GDMLEditorApp:
         if not selection or not self.registry:
             messagebox.showwarning("No Selection", "Please select a volume first")
             return
-        volume = self.registry.logicalVolumeDict.get(selection[0])
+        volume = self.selected_logical_volume()
         solid = getattr(volume, "solid", None)
         if solid is None or type(solid).__name__ not in SOLID_PARAMETERS:
             messagebox.showerror("Unsupported Solid", "This solid type cannot be edited.")
@@ -2172,17 +2189,51 @@ class GDMLEditorApp:
             lines.append(f"  aunit: {aunit}")
         return "\n".join(lines) + "\n"
         
+    def selected_logical_volume(self):
+        selection = self.volume_tree.selection()
+        if not selection or not self.registry:
+            return None
+        key = self.volume_rows.get(selection[0])
+        if key is None:
+            return None
+        kind, name, _ = key
+        if kind == "world":
+            return self.world_lv
+        if kind == "logical":
+            return self.registry.logicalVolumeDict.get(name)
+        pv = self.registry.physicalVolumeDict.get(name)
+        return pv.logicalVolume if pv is not None else None
+
+    def clear_logical_properties(self):
+        self.volume_name_var.set("")
+        self.volume_type_label.config(text="")
+        self.volume_material_var.set("")
+        self.volume_colour_var.set("")
+        for button in (self.rename_button, self.apply_material_button,
+                       self.choose_colour_button, self.edit_solid_button):
+            button.config(state=tk.DISABLED)
+        self.info_text.config(state=tk.NORMAL)
+        self.info_text.delete("1.0", tk.END)
+        self.info_text.config(state=tk.DISABLED)
+        self.physical_notice.set("Select a placement.")
+
     def on_volume_select(self, event):
         """Handle volume selection."""
         selection = self.volume_tree.selection()
         if not selection:
             return
+        key = self.volume_rows.get(selection[0])
+        lv = self.selected_logical_volume()
         
-        volume_name = selection[0]
-        lv = self.registry.logicalVolumeDict.get(volume_name)
-        
-        if not lv:
+        if key is None or not lv:
             return
+        if event is not None and self.physical_creating and key == self._displayed_selection:
+            return
+        self._displayed_selection = key
+        kind, name, index = key
+        pv = self.registry.physicalVolumeDict.get(name) if kind == "pv" else None
+        self.show_physical_properties(pv, index)
+        volume_name = lv.name
 
         solid = getattr(lv, 'solid', None)
         self.edit_solid_button.config(
@@ -2361,17 +2412,8 @@ class GDMLEditorApp:
             pass
 
         if dialog.result:
-            self.refresh_volume_tree()
-
-            # Reveal the inserted volume in the hierarchy (expand ancestors, scroll into view).
-            inserted_name = dialog.result.get('name')
-            if inserted_name and self.volume_tree.exists(inserted_name):
-                iid = inserted_name
-                while iid:
-                    self.volume_tree.item(iid, open=True)
-                    iid = self.volume_tree.parent(iid)
-                self.volume_tree.selection_set(inserted_name)
-                self.volume_tree.see(inserted_name)
+            self.search_var.set("")
+            self.refresh_volume_tree(select=("pv", dialog.result["placement"], None))
 
             self.volume_tree.update_idletasks()
             self.modified = True
@@ -2392,17 +2434,9 @@ class GDMLEditorApp:
             pass
         
         if dialog.result:
-            self.refresh_volume_tree()
-            
-            # Reveal inserted volume
+            self.search_var.set("")
+            self.refresh_volume_tree(select=("pv", dialog.result["placement"], None))
             iname = dialog.result.get('name')
-            if iname and self.volume_tree.exists(iname):
-                iid = iname
-                while iid:
-                    self.volume_tree.item(iid, open=True)
-                    iid = self.volume_tree.parent(iid)
-                self.volume_tree.selection_set(iname)
-                self.volume_tree.see(iname)
                 
             self.volume_tree.update_idletasks()
             self.modified = True
@@ -2419,9 +2453,11 @@ class GDMLEditorApp:
             messagebox.showwarning("No Selection", "Please select a volume to delete.")
             return
 
-        selected_iid = selected[0]
-        parent_iid = self.volume_tree.parent(selected_iid)
-        volume_name = self.volume_tree.item(selected_iid)['text']
+        lv = self.selected_logical_volume()
+        if lv is None:
+            messagebox.showerror("Error", "Selected volume not found")
+            return
+        volume_name = lv.name
         
         # Confirm deletion
         if not messagebox.askyesno("Confirm Delete", 
@@ -2468,13 +2504,7 @@ class GDMLEditorApp:
                 # Remove logical volume
                 del self.registry.logicalVolumeDict[volume_name]
             
-            self.refresh_volume_tree()
-
-            # Keep the UI grounded: after delete, select the previous parent if possible.
-            if parent_iid and self.volume_tree.exists(parent_iid):
-                self.volume_tree.item(parent_iid, open=True)
-                self.volume_tree.selection_set(parent_iid)
-                self.volume_tree.see(parent_iid)
+            self.refresh_volume_tree(select=("world", None, None))
 
             self.modified = True
             self.status_var.set(f"✓ Deleted volume: {volume_name}")

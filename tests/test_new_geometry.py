@@ -40,7 +40,7 @@ def test_new_menu_creates_world_and_save_round_trip(app, monkeypatch, tmp_path):
     assert [world.solid.evaluateParameter(getattr(world.solid, name)) for name in ("pX", "pY", "pZ")] == [1000, 1000, 1000]
     assert world.solid.lunit == "mm"
     assert app.gdml_file is None and app.modified
-    assert app.volume_tree.selection() == ("world",)
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("world", None, None)
     assert app.volume_name_var.get() == "world"
     assert str(app.edit_solid_button["state"]) == "normal"
     assert str(app.physical_new_button["state"]) == "normal"
@@ -81,11 +81,11 @@ def test_new_and_open_respect_unsaved_changes(app, monkeypatch, tmp_path):
     assert app.registry is not original
     assert not app.modified and app.gdml_file == str(path)
     assert app.search_var.get() == ""
-    assert app.volume_tree.selection() == ("world",)
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("world", None, None)
 
     app.new_gdml()
     assert app.gdml_file is None and app.modified
-    assert app.volume_tree.selection() == ("world",)
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("world", None, None)
 
 
 def test_failed_save_as_does_not_set_filename(app, monkeypatch, tmp_path):
@@ -113,7 +113,7 @@ def test_new_world_accepts_inserted_volume(app, monkeypatch):
     app.edit_menu.invoke("Insert Volume...")
     assert "new_volume" in app.registry.logicalVolumeDict
     assert app.world_lv.daughterVolumes[0].logicalVolume.name == "new_volume"
-    assert app.volume_tree.exists("new_volume")
+    assert app.volume_rows[app.volume_tree.selection()[0]] == ("pv", "new_volume_pv", None)
 
 
 def test_new_geometry_failure_keeps_current_document(app, monkeypatch):
