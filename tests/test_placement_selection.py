@@ -159,3 +159,27 @@ def test_structure_tree_nests_daughters_and_shows_model_name(editor):
     inner = next(iid for iid, key in app.volume_rows.items() if key == ("pv", "inner", None))
     assert app.volume_tree.parent(inner) == outer
     assert app.model_file_var.get() == "Model: model.gdml"
+
+
+def test_structure_menu_sends_hide_for_row_and_daughters(editor, tmp_path):
+    import json
+
+    app, registry, world, child = editor
+    parent = g4.LogicalVolume(g4.solid.Box("parent_s", 50, 50, 50, registry), "G4_AIR", "parent", registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], parent, "outer", world, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "inner", parent, registry)
+    app.populate_volume_tree()
+    app.viewer_temp_file = str(tmp_path / "view.gdml")
+    app.viewer_process = type("Running", (), {"poll": lambda self: None})()
+    select(app, ("pv", "outer", None))
+    app.send_viewer_visibility("hide")
+    app.send_viewer_visibility("show_all")
+    lines = (tmp_path / "view.gdml.viewcmd").read_text().splitlines()
+    assert json.loads(lines[0]) == {"action": "hide", "names": ["outer", "inner"]}
+    assert json.loads(lines[1]) == {"action": "show_all"}
+
+
+def test_right_panel_has_viewer_and_properties_tabs(editor):
+    app, *_ = editor
+    titles = [app.left_notebook.tab(tab, "text") for tab in app.left_notebook.tabs()]
+    assert titles == ["VTK Viewer", "Volumes & Placements"]

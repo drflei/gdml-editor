@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The VTK viewer opens in a "VTK Viewer" tab beside Volumes & Placements on Linux/X11 (other platforms keep the separate window); View → "View in VTK (separate window)" detaches it.
+- Right-click a row in Geometry Structure to hide or show it (with its daughters) in a running VTK viewer, or show all hidden volumes.
+
 ### Changed
 - Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
 - List a placement once per instance (copies 0, 1, 2, ...) when its parent logical volume occurs several times in the hierarchy.

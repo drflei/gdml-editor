@@ -1344,6 +1344,8 @@ class GDMLEditorApp:
         view_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="View", menu=view_menu)
         view_menu.add_command(label="View in VTK", command=self.view_in_vtk, state=tk.DISABLED)
+        view_menu.add_command(label="View in VTK (separate window)",
+                              command=lambda: self.view_in_vtk(embed=False), state=tk.DISABLED)
 
         materials_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Materials", menu=materials_menu)
@@ -1372,9 +1374,25 @@ class GDMLEditorApp:
         main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         main_paned.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
-        # Left panel - Volume tree
+        # Left panel - geometry structure
         left_frame = ttk.Frame(main_paned)
         main_paned.add(left_frame, weight=1)
+        
+        # Right panel - tabs for the embedded VTK viewer and the volume/placement properties
+        self.left_notebook = ttk.Notebook(main_paned)
+        main_paned.add(self.left_notebook, weight=2)
+        self.viewer_tab = ttk.Frame(self.left_notebook)
+        self.left_notebook.add(self.viewer_tab, text="VTK Viewer")
+        self.viewer_host = tk.Frame(self.viewer_tab, bg="white")
+        self.viewer_host.pack(fill=tk.BOTH, expand=True)
+        self.viewer_placeholder = ttk.Label(
+            self.viewer_host, text="Open View \u2192 View in VTK to show the geometry here\n(View in VTK (separate window) detaches it).",
+            background="white", anchor=tk.CENTER
+        )
+        self.viewer_placeholder.pack(expand=True)
+        self.viewer_embedded = False
+        self._viewer_resize_job = None
+        self.viewer_host.bind("<Configure>", self._on_viewer_host_resize)
         
         ttk.Label(left_frame, text="Geometry Structure", font=('TkDefaultFont', 10, 'bold')).pack(pady=(5, 0))
         self.model_file_var = tk.StringVar(value="Model: (none)")
@@ -1396,25 +1414,34 @@ class GDMLEditorApp:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         
         self.volume_tree = ttk.Treeview(tree_frame, yscrollcommand=scrollbar.set,
-                                        columns=('copy', 'logical', 'parent'), selectmode='browse')
+                                        columns=('copy', 'logical'), selectmode='browse')
         self.volume_tree.heading('#0', text='Volume')
         self.volume_tree.heading('copy', text='Copy')
         self.volume_tree.heading('logical', text='Logical volume')
-        self.volume_tree.heading('parent', text='Parent')
         self.volume_tree.column('#0', width=150)
         self.volume_tree.column('copy', width=55, stretch=False)
         self.volume_tree.column('logical', width=130)
-        self.volume_tree.column('parent', width=130)
         self.volume_rows = {}
         self.placement_occurrences = {}
         self.volume_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.volume_tree.yview)
         
         self.volume_tree.bind('<<TreeviewSelect>>', self.on_volume_select)
+
+        self.structure_menu = tk.Menu(self.volume_tree, tearoff=0)
+        self.structure_menu.add_command(label="Hide in VTK viewer (with daughters)",
+                                        command=lambda: self.send_viewer_visibility("hide"))
+        self.structure_menu.add_command(label="Show in VTK viewer (with daughters)",
+                                        command=lambda: self.send_viewer_visibility("show"))
+        self.structure_menu.add_command(label="Show all hidden in VTK viewer",
+                                        command=lambda: self.send_viewer_visibility("show_all"))
+        for sequence in ("<Button-3>", "<Button-2>" if sys.platform == "darwin" else "<Control-Button-1>"):
+            self.volume_tree.bind(sequence, self.show_structure_menu)
         
-        # Right panel - Properties
-        right_frame = ttk.Frame(main_paned)
-        main_paned.add(right_frame, weight=1)
+        # Properties tab
+        right_frame = ttk.Frame(self.left_notebook)
+        self.left_notebook.add(right_frame, text="Volumes & Placements")
+        self.left_notebook.select(right_frame)
         
         properties = ttk.PanedWindow(right_frame, orient=tk.VERTICAL)
         properties.pack(fill=tk.BOTH, expand=True)
@@ -1470,7 +1497,7 @@ class GDMLEditorApp:
         self.edit_solid_button.pack(anchor=tk.W, pady=5)
         
         # Additional info
-        info_frame = ttk.LabelFrame(prop_frame, text="Additional Information", padding=10)
+        info_frame = ttk.LabelFrame(prop_frame, text="Solid Parameters", padding=10)
         info_frame.pack(fill=tk.BOTH, expand=True, pady=5)
         
         self.info_text = tk.Text(info_frame, height=10, wrap=tk.WORD, state=tk.DISABLED)
@@ -1712,12 +1739,15 @@ class GDMLEditorApp:
 
     def exit_editor(self):
         if self._confirm_discard_changes():
+            if self.viewer_embedded and self.viewer_running():
+                self.viewer_process.terminate()
             self.root.quit()
 
     def _enable_geometry_actions(self):
         self.file_menu.entryconfig("Save", state=tk.NORMAL)
         self.file_menu.entryconfig("Save As...", state=tk.NORMAL)
         self.view_menu.entryconfig("View in VTK", state=tk.NORMAL)
+        self.view_menu.entryconfig("View in VTK (separate window)", state=tk.NORMAL)
         self.edit_menu.entryconfig("Insert Volume...", state=tk.NORMAL)
         self.edit_menu.entryconfig("Insert from GDML...", state=tk.NORMAL)
         self.edit_menu.entryconfig("Delete Volume...", state=tk.NORMAL)
@@ -1824,7 +1854,7 @@ class GDMLEditorApp:
                     instance = occurrences.get(pv.name, 0)
                     occurrences[pv.name] = instance + 1
                     nodes.append({"key": ("pv", pv.name, instance or None), "pv": pv, "instance": instance,
-                                  "label": pv.name, "logical": child.name, "parent": lv.name,
+                                  "label": pv.name, "logical": child.name,
                                   "children": build(child, below) if below else []})
                     continue
                 count = len(pv.transforms)
@@ -1833,17 +1863,17 @@ class GDMLEditorApp:
                 for index in range(count):
                     nodes.append({"key": ("pv", pv.name, index), "pv": None, "copy": index,
                                   "label": f"{pv.name} ({pv.type})", "logical": child.name,
-                                  "parent": lv.name, "children": build(child, below) if below else []})
+                                  "children": build(child, below) if below else []})
             return nodes
 
         roots = [{"key": ("world", None, None), "pv": None, "copy": "",
                   "label": f"{self.world_lv.name} (world)", "logical": self.world_lv.name,
-                  "parent": "", "children": build(self.world_lv, (self.world_lv.name,))}]
+                  "children": build(self.world_lv, (self.world_lv.name,))}]
         children_of_pv = {pv.logicalVolume.name for pv in self.registry.physicalVolumeDict.values()}
         for name in sorted(set(self.registry.logicalVolumeDict) - reached - children_of_pv):
             lv = self.registry.logicalVolumeDict[name]
             roots.append({"key": ("logical", name, None), "pv": None, "copy": "",
-                          "label": f"{name} (unplaced)", "logical": name, "parent": "",
+                          "label": f"{name} (unplaced)", "logical": name,
                           "children": build(lv, (name,))})
         self.placement_occurrences = occurrences
 
@@ -1854,7 +1884,7 @@ class GDMLEditorApp:
             return node["instance"] if occurrences[pv.name] > 1 else pv.copyNumber
 
         def matches(node):
-            values = (node["label"], copy_of(node), node["logical"], node["parent"])
+            values = (node["label"], copy_of(node), node["logical"])
             return not search or any(search in str(value).lower() for value in values)
 
         def keep(node):
@@ -1865,7 +1895,7 @@ class GDMLEditorApp:
             iid = f"row{len(self.volume_rows)}"
             self.volume_rows[iid] = node["key"]
             self.volume_tree.insert(parent_iid, tk.END, iid=iid, text=node["label"], open=True,
-                                    values=(copy_of(node), node["logical"], node["parent"]))
+                                    values=(copy_of(node), node["logical"]))
             for child in node["children"]:
                 insert(child, iid)
 
@@ -1880,6 +1910,73 @@ class GDMLEditorApp:
             self.on_volume_select(None)
         elif not self.volume_tree.selection():
             self.clear_logical_properties()
+
+    def can_embed_viewer(self):
+        return sys.platform.startswith("linux") and bool(os.environ.get("DISPLAY"))
+
+    def _on_viewer_host_resize(self, event):
+        if not (self.viewer_embedded and self.viewer_running()):
+            return
+        if self._viewer_resize_job is not None:
+            self.root.after_cancel(self._viewer_resize_job)
+        self._viewer_resize_job = self.root.after(80, self._send_viewer_size)
+
+    def _send_viewer_size(self):
+        self._viewer_resize_job = None
+        if self.viewer_embedded and self.viewer_running():
+            self._write_viewer_command({"action": "resize", "width": max(self.viewer_host.winfo_width(), 50),
+                                        "height": max(self.viewer_host.winfo_height(), 50)})
+
+    def _write_viewer_command(self, command):
+        import json
+
+        with open(self.viewer_temp_file + ".viewcmd", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(command) + "\n")
+
+    def viewer_running(self):
+        return bool(self.viewer_process and self.viewer_process.poll() is None and self.viewer_temp_file)
+
+    def show_structure_menu(self, event):
+        iid = self.volume_tree.identify_row(event.y)
+        if iid:
+            self.volume_tree.selection_set(iid)
+        running = self.viewer_running()
+        for index in range(3):
+            self.structure_menu.entryconfig(index, state=tk.NORMAL if running else tk.DISABLED)
+        try:
+            self.structure_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.structure_menu.grab_release()
+        return "break"
+
+    def selected_placement_names(self):
+        """Placement names of the selected row and everything below it."""
+        selection = self.volume_tree.selection()
+        if not selection:
+            return []
+        names, stack = [], [selection[0]]
+        while stack:
+            iid = stack.pop()
+            kind, name, _ = self.volume_rows[iid]
+            if kind == "world":
+                names.append("")
+            elif kind == "pv" and name not in names:
+                names.append(name)
+            stack.extend(self.volume_tree.get_children(iid))
+        return names
+
+    def send_viewer_visibility(self, action):
+        """Ask the running VTK viewer to hide or show placements."""
+        if not self.viewer_running():
+            self.status_var.set("VTK viewer is not running")
+            return
+        command = {"action": action}
+        if action != "show_all":
+            command["names"] = self.selected_placement_names()
+            if not command["names"]:
+                return
+        self._write_viewer_command(command)
+        self.status_var.set(f"VTK viewer: {action.replace('_', ' ')}")
 
     def update_model_label(self):
         name = Path(self.gdml_file).name if self.gdml_file else "(unsaved geometry)"
@@ -2288,67 +2385,22 @@ class GDMLEditorApp:
             self.rename_button.config(state=tk.DISABLED if volume_name == world_name else tk.NORMAL)
             self.apply_material_button.config(state=tk.DISABLED)
         
-        # Update info text
+        # Show the solid and its parameters
         self.info_text.config(state=tk.NORMAL)
         self.info_text.delete(1.0, tk.END)
-        
-        info = f"Volume: {volume_name}\n\n"
-        
-        if hasattr(lv, 'solid'):
-            solid = lv.solid
-            info += f"Solid Type: {type(solid).__name__}\n"
+
+        info = ""
+        solid = getattr(lv, 'solid', None)
+        if solid is not None:
+            info = f"Solid Type: {type(solid).__name__}\n"
             if hasattr(solid, 'name'):
                 info += f"Solid Name: {solid.name}\n"
-
             params_text = self._format_solid_parameters(solid)
             if params_text:
-                info += "\nSolid Parameters:\n"
-                info += params_text
-        
-        if hasattr(lv, 'material') and lv.material:
-            mat = lv.material
-            info += f"\nMaterial: {mat.name}\n"
-            if hasattr(mat, 'density'):
-                info += f"Density: {mat.density}\n"
-            if hasattr(mat, 'state'):
-                info += f"State: {mat.state}\n"
-        
-        # Placements & daughter count (derived from physicalVolumeDict)
-        placements = []
-        daughter_count = 0
-        for pv_name, pv in getattr(self.registry, 'physicalVolumeDict', {}).items():
-            child_lv = getattr(pv, 'logicalVolume', None)
-            child_name = getattr(child_lv, 'name', None) if child_lv is not None else None
+                info += "\n" + params_text
+        else:
+            info = "Assembly volume: no solid.\n"
 
-            mother_obj = getattr(pv, 'motherVolume', None) or getattr(pv, 'motherLogicalVolume', None)
-            mother_name = mother_obj if isinstance(mother_obj, str) else getattr(mother_obj, 'name', None)
-
-            if mother_name == lv.name:
-                daughter_count += 1
-
-            if child_name == lv.name:
-                try:
-                    pos = pv.position.eval() if hasattr(pv, 'position') else None
-                except Exception:
-                    pos = None
-                try:
-                    rot = pv.rotation.eval() if hasattr(pv, 'rotation') else None
-                except Exception:
-                    rot = None
-                placements.append((pv_name, mother_name, pos, rot))
-
-        info += f"\nDaughter volumes: {daughter_count}\n"
-        if placements:
-            info += f"Placements: {len(placements)}\n"
-            for pv_name, mother_name, pos, rot in placements[:10]:
-                info += f"  PV: {pv_name} in {mother_name}\n"
-                if pos is not None:
-                    info += f"    pos(mm): {pos}\n"
-                if rot is not None:
-                    info += f"    rot(deg): {rot}\n"
-            if len(placements) > 10:
-                info += f"  ... ({len(placements) - 10} more)\n"
-        
         self.info_text.insert(1.0, info)
         self.info_text.config(state=tk.DISABLED)
         
@@ -2692,10 +2744,15 @@ class GDMLEditorApp:
             import traceback
             result_text.insert(tk.END, traceback.format_exc())
     
-    def view_in_vtk(self):
-        """Launch VTK viewer for current geometry in a separate process with auto-refresh."""
+    def view_in_vtk(self, embed=None):
+        """Launch the VTK viewer with auto-refresh, in the VTK Viewer tab or a separate window."""
         if not self.registry:
             return
+        embed = self.can_embed_viewer() if embed is None else embed and self.can_embed_viewer()
+        if self.viewer_running() and self.viewer_embedded != embed:
+            # Switch between the tab and a separate window by restarting the viewer.
+            self.viewer_process.terminate()
+            self.viewer_process.wait(timeout=5)
 
         if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
             messagebox.showerror(
@@ -2733,14 +2790,22 @@ class GDMLEditorApp:
             if viewer_script.exists():
                 # Check if viewer is already running
                 if self.viewer_process and self.viewer_process.poll() is None:
+                    if self.viewer_embedded:
+                        self.left_notebook.select(self.viewer_tab)
                     # Viewer already running, just update the file (auto-refresh will handle it)
                     self.status_var.set("VTK viewer updated (auto-refresh active)")
                     print("✓ Geometry updated - viewer will auto-refresh")
                 else:
                     # Launch new viewer with auto-refresh enabled
-                    self.viewer_process = subprocess.Popen(
-                        [sys.executable, str(viewer_script), self.viewer_temp_file, "--watch"]
-                    )
+                    Path(self.viewer_temp_file + ".viewcmd").unlink(missing_ok=True)
+                    command = [sys.executable, str(viewer_script), self.viewer_temp_file, "--watch"]
+                    self.viewer_embedded = embed
+                    if self.viewer_embedded:
+                        self.left_notebook.select(self.viewer_tab)
+                        self.root.update()
+                        command += ["--parent-window", str(self.viewer_host.winfo_id()), "--embed-size",
+                                    f"{max(self.viewer_host.winfo_width(), 50)}x{max(self.viewer_host.winfo_height(), 50)}"]
+                    self.viewer_process = subprocess.Popen(command)
                     self.status_var.set("VTK viewer launched with auto-refresh")
                     print("\n" + "="*60)
                     print("VTK Viewer Controls:")

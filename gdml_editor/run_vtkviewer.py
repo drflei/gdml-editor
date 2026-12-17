@@ -429,6 +429,19 @@ class PlacementVisibility:
         print(f"Hidden: {key[1] if key[0] == 'placement' else 'world boundary'}")
         return True
 
+    def hide_key(self, key):
+        if key not in self.hidden:
+            self.hidden.add(key)
+            self.history.append(key)
+        self.apply()
+
+    def show_key(self, key):
+        if key in self.hidden:
+            self.hidden.discard(key)
+            if key in self.history:
+                self.history.remove(key)
+            self.restore(key)
+
     def undo(self):
         if not self.history:
             print("No hidden volumes to restore.")
@@ -544,6 +557,10 @@ if __name__ == "__main__":
     parser.add_argument("--save", metavar="FILE", help="Save modified geometry to new GDML file")
     parser.add_argument("--flat", action="store_true",
                         help="Use flat tessellated solid for STEP files (instead of hierarchy)")
+    parser.add_argument("--parent-window", type=int, metavar="XID",
+                        help="Embed the viewer in an existing X11 window (used by the editor GUI)")
+    parser.add_argument("--embed-size", metavar="WxH", default="1024x768",
+                        help="Initial size when embedded (default: 1024x768)")
     parser.add_argument("--watch", action="store_true",
                         help="Watch file for changes and auto-reload (GDML only)")
     
@@ -685,7 +702,12 @@ if __name__ == "__main__":
     print("Press 'q' in window to quit")
     
     # Configure render window
-    viewer.renWin.SetSize(1024, 768)
+    width, height = (int(value) for value in args.embed_size.lower().split("x"))
+    if args.parent_window:
+        viewer.renWin.SetParentId("_%016x_p_void" % args.parent_window)
+        viewer.renWin.SetSize(width, height)
+    else:
+        viewer.renWin.SetSize(1024, 768)
     viewer.renWin.SetWindowName(f"pyg4ometry Viewer - {os.path.basename(geometry_file)} [{file_format.upper()}]")
     viewer.ren.ResetCamera()
     
@@ -710,6 +732,46 @@ if __name__ == "__main__":
         print("\n  AUTO-REFRESH: Enabled - watching for file changes")
     print(f"{'='*60}\n")
     
+    # Apply hide/show commands sent by the editor GUI (one JSON object per line).
+    command_file = geometry_file + ".viewcmd"
+    command_state = {"done": 0}
+
+    def check_commands(obj, event):
+        try:
+            if not os.path.exists(command_file):
+                command_state["done"] = 0
+                return
+            import json
+
+            with open(command_file, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+            if len(lines) <= command_state["done"]:
+                return
+            for line in lines[command_state["done"]:]:
+                command = json.loads(line)
+                action = command.get("action")
+                if action != "resize":
+                    print(f"Editor command: {action} {len(command.get('names', []))} placement(s)")
+                if action == "resize":
+                    viewer.renWin.SetSize(int(command["width"]), int(command["height"]))
+                    continue
+                if action == "show_all":
+                    visibility.show_all()
+                    continue
+                for name in command.get("names", []):
+                    key = ("placement", name + "_actor") if name else ("world", "")
+                    if action == "hide":
+                        visibility.hide_key(key)
+                    elif action == "show":
+                        visibility.show_key(key)
+            command_state["done"] = len(lines)
+            viewer.renWin.Render()
+        except Exception as e:
+            print(f"Warning: Could not apply editor command: {e}")
+
+    viewer.iren.AddObserver('TimerEvent', check_commands)
+    viewer.iren.CreateRepeatingTimer(150)
+
     # Setup file watching for auto-reload if requested
     if args.watch and file_format == 'gdml':
         import time
