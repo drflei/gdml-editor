@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
+- List a placement once per instance (copies 0, 1, 2, ...) when its parent logical volume occurs several times in the hierarchy.
 - Require VTK 9.7.2 or newer (removed the `<9.6` cap).
 
 ## [1.1.2] - 2026-12-17
@@ -51,11 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.7] - 2026-09-22
 
 ### Changed
+- Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
 - Removed Windows from the release CI matrix so publishing depends only on Ubuntu validation.
 
 ## [1.0.6] - 2026-09-21
 
 ### Changed
+- Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
 - Synchronized the package and runtime version metadata at 1.0.6.
 - Corrected the documented minimum Python version to 3.10.
 - Made the NIST integration test skip cleanly when pyg4ometry's native dependency is unavailable.
@@ -63,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.5] - 2026-09-21
 
 ### Changed
+- Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
 - Removed macOS from the release CI matrix because the hosted runner cannot load pyg4ometry's OpenCascade dependency.
 - Release CI now validates Ubuntu and Windows builds.
 
@@ -80,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.1] - 2026-01-11
 
 ### Changed
+- Renamed the Physical Volumes panel to Geometry Structure; it shows the model file name and lists placements as a mother → daughters hierarchy.
 - Removed unused publication helper scripts and `.bak` files; updated docs accordingly
 - Updated tests to import `gdml_editor.gui` and added `tests/conftest.py` for reliable imports
 - Kept VTK viewer launch using the in-package `gdml_editor/run_vtkviewer.py` (no root fallback)

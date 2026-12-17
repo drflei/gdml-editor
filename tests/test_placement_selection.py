@@ -62,7 +62,7 @@ def test_distinct_placements_share_logical_editor_but_edit_independently(editor)
     assert app.volume_rows[app.volume_tree.selection()[0]] == ("pv", "first", None)
     assert app.volume_name_var.get() == "renamed_lv"
     app.search_var.set("7")
-    assert list(app.volume_rows.values()) == [("pv", "second", None)]
+    assert list(app.volume_rows.values()) == [("world", None, None), ("pv", "second", None)]
     select(app, ("pv", "second", None))
     assert app.physical_vars["copy"].get() == "7"
     app.search_var.set("no matching volume")
@@ -132,3 +132,30 @@ def test_nested_replica_uses_outer_copy_transform(editor):
     assert float(app.physical_vars["position"][0].get()) == 0
     assert float(app.physical_vars["position"][1].get()) == 0
     assert len(outer.transforms) == 9
+
+
+def test_placement_in_repeated_parent_is_listed_per_instance(editor):
+    app, registry, world, child = editor
+    parent = g4.LogicalVolume(g4.solid.Box("parent_s", 50, 50, 50, registry), "G4_AIR", "parent", registry)
+    for name, x in (("parent_a", -20), ("parent_b", 20)):
+        g4.PhysicalVolume([0, 0, 0], [x, 0, 0], parent, name, world, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "inner", parent, registry)
+    app.populate_volume_tree()
+    copies = [app.volume_tree.item(iid)["values"][0] for iid, key in app.volume_rows.items()
+              if key[:2] == ("pv", "inner")]
+    assert copies == [0, 1]
+    select(app, ("pv", "inner", 1))
+    assert app.physical_vars["copy"].get() == "1"
+
+
+def test_structure_tree_nests_daughters_and_shows_model_name(editor):
+    app, registry, world, child = editor
+    parent = g4.LogicalVolume(g4.solid.Box("parent_s", 50, 50, 50, registry), "G4_AIR", "parent", registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], parent, "outer", world, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "inner", parent, registry)
+    app.gdml_file = "/some/dir/model.gdml"
+    app.populate_volume_tree()
+    outer = next(iid for iid, key in app.volume_rows.items() if key == ("pv", "outer", None))
+    inner = next(iid for iid, key in app.volume_rows.items() if key == ("pv", "inner", None))
+    assert app.volume_tree.parent(inner) == outer
+    assert app.model_file_var.get() == "Model: model.gdml"

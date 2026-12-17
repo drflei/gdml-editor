@@ -1376,7 +1376,9 @@ class GDMLEditorApp:
         left_frame = ttk.Frame(main_paned)
         main_paned.add(left_frame, weight=1)
         
-        ttk.Label(left_frame, text="Physical Volumes", font=('TkDefaultFont', 10, 'bold')).pack(pady=5)
+        ttk.Label(left_frame, text="Geometry Structure", font=('TkDefaultFont', 10, 'bold')).pack(pady=(5, 0))
+        self.model_file_var = tk.StringVar(value="Model: (none)")
+        ttk.Label(left_frame, textvariable=self.model_file_var).pack(pady=(0, 5))
         
         # Search box
         search_frame = ttk.Frame(left_frame)
@@ -1395,7 +1397,7 @@ class GDMLEditorApp:
         
         self.volume_tree = ttk.Treeview(tree_frame, yscrollcommand=scrollbar.set,
                                         columns=('copy', 'logical', 'parent'), selectmode='browse')
-        self.volume_tree.heading('#0', text='Placement')
+        self.volume_tree.heading('#0', text='Volume')
         self.volume_tree.heading('copy', text='Copy')
         self.volume_tree.heading('logical', text='Logical volume')
         self.volume_tree.heading('parent', text='Parent')
@@ -1404,6 +1406,7 @@ class GDMLEditorApp:
         self.volume_tree.column('logical', width=130)
         self.volume_tree.column('parent', width=130)
         self.volume_rows = {}
+        self.placement_occurrences = {}
         self.volume_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.volume_tree.yview)
         
@@ -1564,9 +1567,12 @@ class GDMLEditorApp:
             if is_placement else f"{pv.type.capitalize()} copy: read-only."
         )
         self.physical_editing = pv.name if is_placement else None
+        copy = copy_index
+        if is_placement:
+            multiple = self.placement_occurrences.get(pv.name, 1) > 1
+            copy = (copy_index or 0) if multiple else pv.copyNumber
         for key, value in (("name", pv.name), ("mother", pv.motherVolume.name),
-                           ("child", pv.logicalVolume.name),
-                           ("copy", str(pv.copyNumber if is_placement else copy_index))):
+                           ("child", pv.logicalVolume.name), ("copy", str(copy))):
             self.physical_vars[key].set(value)
         transform_index = copy_index
         if pv.type == "replica":
@@ -1789,42 +1795,83 @@ class GDMLEditorApp:
             self.status_var.set("Error loading file")
             
     def populate_volume_tree(self, select=None):
-        """List physical placements and individually selectable generated copies."""
+        """Show placements as a Mother -> daughters hierarchy, one row per instance."""
         from pyg4ometry.gdml.Defines import evaluateToFloat
 
         old_selection = self.volume_tree.selection()
         previous = select or (self.volume_rows.get(old_selection[0]) if old_selection else None)
         self.volume_tree.delete(*self.volume_tree.get_children())
         self.volume_rows.clear()
+        self.placement_occurrences = {}
         self.clear_physical_properties()
+        self.update_model_label()
         if not self.registry:
             return
 
         self.world_lv = self.registry.getWorldVolume()
         search = self.search_var.get().strip().lower()
+        occurrences = {}
+        reached = set()
 
-        def add_row(key, label, copy, logical, parent):
-            if search and not any(search in str(value).lower() for value in (label, copy, logical, parent)):
-                return
-            iid = f"row{len(self.volume_rows)}"
-            self.volume_rows[iid] = key
-            self.volume_tree.insert("", tk.END, iid=iid, text=label, values=(copy, logical, parent))
-
-        add_row(("world", None, None), f"{self.world_lv.name} (world)", "", self.world_lv.name, "")
-        placed = {self.world_lv.name}
-        for name, pv in sorted(self.registry.physicalVolumeDict.items()):
-            placed.add(pv.logicalVolume.name)
-            if pv.type == "placement":
-                add_row(("pv", name, None), name, pv.copyNumber, pv.logicalVolume.name, pv.motherVolume.name)
-            else:
+        def build(lv, path):
+            nodes = []
+            reached.add(lv.name)
+            for pv in getattr(lv, "daughterVolumes", ()):
+                child = pv.logicalVolume
+                reached.add(child.name)
+                below = () if child.name in path else path + (child.name,)
+                if pv.type == "placement":
+                    instance = occurrences.get(pv.name, 0)
+                    occurrences[pv.name] = instance + 1
+                    nodes.append({"key": ("pv", pv.name, instance or None), "pv": pv, "instance": instance,
+                                  "label": pv.name, "logical": child.name, "parent": lv.name,
+                                  "children": build(child, below) if below else []})
+                    continue
                 count = len(pv.transforms)
                 if pv.type == "replica":
                     count = min(count, int(evaluateToFloat(self.registry, pv.nreplicas)))
                 for index in range(count):
-                    add_row(("pv", name, index), f"{name} ({pv.type})", index,
-                            pv.logicalVolume.name, pv.motherVolume.name)
-        for name in sorted(set(self.registry.logicalVolumeDict) - placed):
-            add_row(("logical", name, None), f"{name} (unplaced)", "", name, "")
+                    nodes.append({"key": ("pv", pv.name, index), "pv": None, "copy": index,
+                                  "label": f"{pv.name} ({pv.type})", "logical": child.name,
+                                  "parent": lv.name, "children": build(child, below) if below else []})
+            return nodes
+
+        roots = [{"key": ("world", None, None), "pv": None, "copy": "",
+                  "label": f"{self.world_lv.name} (world)", "logical": self.world_lv.name,
+                  "parent": "", "children": build(self.world_lv, (self.world_lv.name,))}]
+        children_of_pv = {pv.logicalVolume.name for pv in self.registry.physicalVolumeDict.values()}
+        for name in sorted(set(self.registry.logicalVolumeDict) - reached - children_of_pv):
+            lv = self.registry.logicalVolumeDict[name]
+            roots.append({"key": ("logical", name, None), "pv": None, "copy": "",
+                          "label": f"{name} (unplaced)", "logical": name, "parent": "",
+                          "children": build(lv, (name,))})
+        self.placement_occurrences = occurrences
+
+        def copy_of(node):
+            pv = node["pv"]
+            if pv is None:
+                return node["copy"]
+            return node["instance"] if occurrences[pv.name] > 1 else pv.copyNumber
+
+        def matches(node):
+            values = (node["label"], copy_of(node), node["logical"], node["parent"])
+            return not search or any(search in str(value).lower() for value in values)
+
+        def keep(node):
+            node["children"] = [child for child in node["children"] if keep(child)]
+            return matches(node) or bool(node["children"])
+
+        def insert(node, parent_iid):
+            iid = f"row{len(self.volume_rows)}"
+            self.volume_rows[iid] = node["key"]
+            self.volume_tree.insert(parent_iid, tk.END, iid=iid, text=node["label"], open=True,
+                                    values=(copy_of(node), node["logical"], node["parent"]))
+            for child in node["children"]:
+                insert(child, iid)
+
+        for root in roots:
+            if keep(root):
+                insert(root, "")
 
         selected = next((iid for iid, key in self.volume_rows.items() if key == previous), None)
         if selected is not None:
@@ -1833,6 +1880,10 @@ class GDMLEditorApp:
             self.on_volume_select(None)
         elif not self.volume_tree.selection():
             self.clear_logical_properties()
+
+    def update_model_label(self):
+        name = Path(self.gdml_file).name if self.gdml_file else "(unsaved geometry)"
+        self.model_file_var.set(f"Model: {name}")
 
     def refresh_volume_tree(self, select=None):
         self.populate_volume_tree(select=select)
@@ -2322,6 +2373,7 @@ class GDMLEditorApp:
         
         if self.save_to_file(filename):
             self.gdml_file = filename
+            self.update_model_label()
     
     def _ensure_element_definitions(self):
         """Ensure all elements referenced by materials are properly defined.
