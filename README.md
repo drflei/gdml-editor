@@ -52,7 +52,7 @@ pip install -e .
 
 - Python 3.10+
 - pyg4ometry >= 1.0.0
-- VTK >= 9.0.0, < 9.6 (interactive Linux viewer compatibility)
+- VTK >= 9.7.2
 
 ## Quick Start
 

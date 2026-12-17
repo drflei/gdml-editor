@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Require VTK 9.7.2 or newer (removed the `<9.6` cap).
+
 ## [1.1.2] - 2026-12-17
 
 ### Added

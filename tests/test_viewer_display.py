@@ -19,10 +19,10 @@ def test_gui_does_not_override_display_setting():
     assert 'os.environ["DISPLAY"] = ":0"' not in source
 
 
-def test_project_excludes_incompatible_vtk_release():
+def test_project_requires_vtk_9_7_2():
     project_root = Path(__file__).parents[1]
     pyproject = (project_root / "pyproject.toml").read_text(encoding="utf-8")
     requirements = (project_root / "requirements.txt").read_text(encoding="utf-8")
 
-    assert '"vtk>=9.0.0,<9.6"' in pyproject
-    assert "vtk>=9.0.0,<9.6" in requirements
+    assert '"vtk>=9.7.2"' in pyproject
+    assert "vtk>=9.7.2" in requirements

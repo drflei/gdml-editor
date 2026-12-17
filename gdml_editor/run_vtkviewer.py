@@ -56,6 +56,11 @@ modules_to_clear = [k for k in sys.modules.keys() if 'VtkViewer' in k]
 for mod in modules_to_clear:
     del sys.modules[mod]
 
+# pyg4ometry optionally imports ROOT, which with VTK >= 9.6 prevents the X11
+# render window from being created ("Could not find a decent config").
+# The viewer does not use ROOT, so make that optional import fail cleanly.
+sys.modules.setdefault('ROOT', None)
+
 def load_geometry(file_path, use_flat=False):
     """Load geometry from various formats.
     
@@ -607,7 +612,7 @@ if __name__ == "__main__":
     controls_text.SetPosition(10, 10)
     controls_text.GetTextProperty().SetFontSize(15)
     controls_text.GetTextProperty().SetColor(0, 0, 0)
-    viewer.ren.AddActor2D(controls_text)
+    viewer.ren.AddViewProp(controls_text)
     
     # Add clipping plane for sectioned view
     # Create a clipping plane along Z-axis
@@ -734,7 +739,7 @@ if __name__ == "__main__":
                     apply_world_colour(viewer, watch_state['world_lv'])
                     visibility.apply()
                     volume_name_display.set_world(watch_state['world_lv'])
-                    viewer.ren.AddActor2D(controls_text)
+                    viewer.ren.AddViewProp(controls_text)
                     
                     # Reapply clipping if enabled
                     if clipping_enabled[0]:
