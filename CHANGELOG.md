@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-17
+
+### Added
+- Create new world-only geometries and inspect volume and placement names by right-clicking in the viewer.
+- Select individual replica, division, and parameterised copies in the placement list.
+
+### Fixed
+- Import STL and STEP geometry with correct units, assembly handling, and rollback on failure.
+- Remove unreachable logical volumes when their last placements are removed.
+
 ## [1.1.1] - 2026-12-08
 
 ### Added
