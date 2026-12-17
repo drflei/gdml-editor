@@ -18,6 +18,7 @@ import os
 import json
 import math
 import re
+import struct
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 from pathlib import Path
@@ -626,7 +627,7 @@ class InsertVolumeDialog:
             width=10,
         )
         unit_combo.pack(side=tk.LEFT, padx=5)
-        ttk.Label(unit_frame, text="(for shape and position)", font=('TkDefaultFont', 8, 'italic')).pack(side=tk.LEFT)
+        ttk.Label(unit_frame, text="(shape and position; STEP uses file units)", font=('TkDefaultFont', 8, 'italic')).pack(side=tk.LEFT)
 
         # Material Selection - Existing registry + NIST/G4 materials
         mat_frame = ttk.Frame(main_frame)
@@ -782,13 +783,12 @@ class InsertVolumeDialog:
         elif shape == "STEP File":
             self.add_file_selector("STEP File (.step, .stp)", "step_file")
             self.add_option_checkbox("Use flat tessellation (single solid)", "use_flat")
-            ttk.Label(self.params_container, text="Note: STEP file will preserve hierarchy\nand convert to CSG where possible",
+            ttk.Label(self.params_container, text="STEP solids are tessellated; hierarchy is preserved unless flattened.",
                      font=('TkDefaultFont', 8, 'italic'), foreground='gray').pack(pady=5)
         
         elif shape == "STL File":
             self.add_file_selector("STL File (.stl)", "stl_file")
-            self.add_param_field("Linear deflection (mesh quality)", "lin_def", "0.5")
-            ttk.Label(self.params_container, text="Note: STL will be converted to tessellated solid",
+            ttk.Label(self.params_container, text="STL coordinates use the selected length unit.",
                      font=('TkDefaultFont', 8, 'italic'), foreground='gray').pack(pady=5)
     
     def _get_all_available_materials(self):
@@ -870,6 +870,15 @@ class InsertVolumeDialog:
     
     def insert_volume(self):
         """Create and insert the volume."""
+        registry_state = {
+            name: value.copy()
+            for name, value in vars(self.registry).items()
+            if isinstance(value, (dict, list))
+        }
+        parent_states = [
+            (volume, list(volume.daughterVolumes), dict(volume._daughterVolumesDict))
+            for volume in self.registry.logicalVolumeDict.values()
+        ]
         try:
             import pyg4ometry.geant4 as g4
             
@@ -883,6 +892,9 @@ class InsertVolumeDialog:
             # Check for name collision
             if vol_name in self.registry.logicalVolumeDict:
                 messagebox.showerror("Error", f"Volume '{vol_name}' already exists")
+                return
+            if f"{vol_name}_solid" in self.registry.solidDict or f"{vol_name}_pv" in self.registry.physicalVolumeDict:
+                messagebox.showerror("Error", f"A solid or placement named for '{vol_name}' already exists")
                 return
             
             material_name = self.material_var.get()
@@ -964,8 +976,7 @@ class InsertVolumeDialog:
                     messagebox.showerror("Error", "Please select a valid STL file")
                     return
                 
-                lin_def = params.get('lin_def', 0.5)
-                lv = self._load_stl_as_volume(stl_file, vol_name, material, lin_def)
+                lv = self._load_stl_as_volume(stl_file, vol_name, material, lunit)
                 if not lv:
                     return
             
@@ -1010,7 +1021,7 @@ class InsertVolumeDialog:
             pos = [float(self.pos_x.get()) * scale, 
                    float(self.pos_y.get()) * scale, 
                    float(self.pos_z.get()) * scale]
-            rot = [float(self.rot_x.get()), float(self.rot_y.get()), float(self.rot_z.get())]
+            rot = [math.radians(float(self.rot_x.get())), math.radians(float(self.rot_y.get())), math.radians(float(self.rot_z.get()))]
             
             # Create physical volume (position is now in mm)
             pv_name = f"{vol_name}_pv"
@@ -1019,19 +1030,10 @@ class InsertVolumeDialog:
             # Some pyg4ometry objects/versions don't consistently back-fill both the parent's
             # `daughterVolumes` and `registry.physicalVolumeDict`. Ensure the placement is
             # discoverable for the hierarchy tree and VTK export.
-            try:
-                pv_dict = getattr(self.registry, 'physicalVolumeDict', None)
-                if isinstance(pv_dict, dict) and pv_name not in pv_dict:
-                    pv_dict[pv_name] = pv
-            except Exception:
-                pass
-
-            try:
-                daughters = getattr(parent_lv, 'daughterVolumes', None)
-                if isinstance(daughters, list) and pv not in daughters:
-                    daughters.append(pv)
-            except Exception:
-                pass
+            if pv_name not in self.registry.physicalVolumeDict:
+                self.registry.physicalVolumeDict[pv_name] = pv
+            if pv not in parent_lv.daughterVolumes:
+                parent_lv.add(pv)
             
             self.result = {
                 'name': vol_name,
@@ -1043,26 +1045,20 @@ class InsertVolumeDialog:
             self.dialog.destroy()
             
         except Exception as e:
-            # Clean up partially created objects on failure
-            try:
-                # Remove the logical volume if it was created
-                if vol_name in self.registry.logicalVolumeDict:
-                    del self.registry.logicalVolumeDict[vol_name]
-                
-                # Remove the solid if it was created
-                solid_name = f"{vol_name}_solid"
-                if solid_name in self.registry.solidDict:
-                    del self.registry.solidDict[solid_name]
-                
-                # Remove physical volume if it was created
-                pv_name = f"{vol_name}_pv"
-                pv_dict = getattr(self.registry, 'physicalVolumeDict', {})
-                if pv_name in pv_dict:
-                    del pv_dict[pv_name]
-            except Exception as cleanup_error:
-                print(f"Warning: Cleanup failed: {cleanup_error}")
-            
             messagebox.showerror("Error", f"Failed to create volume:\n{str(e)}")
+        finally:
+            if self.result is None:
+                for name, saved in registry_state.items():
+                    current = getattr(self.registry, name)
+                    if isinstance(current, dict):
+                        current.clear()
+                        current.update(saved)
+                    else:
+                        current[:] = saved
+                for volume, daughters, daughter_dict in parent_states:
+                    volume.daughterVolumes[:] = daughters
+                    volume._daughterVolumesDict.clear()
+                    volume._daughterVolumesDict.update(daughter_dict)
     
     def _convert_density(self, density, unit):
         """Convert density to g/cm³."""
@@ -1070,115 +1066,85 @@ class InsertVolumeDialog:
         return density * conversion.get(unit, 1.0)
     
     def _load_step_as_volume(self, step_file, vol_name, material, use_flat):
-        """Load STEP file and create logical volume."""
-        try:
-            import pyg4ometry.geant4 as g4
-            import pyg4ometry.pyoce
-            
-            print(f"Loading STEP file: {step_file}")
-            reader = pyg4ometry.pyoce.Reader(step_file)
-            
-            if use_flat:
-                # Flat mode: single tessellated solid
-                print("Using flat tessellation mode...")
-                oce_shape = reader.getShapeFromRefs()
-                tess_solid = g4.solid.TessellatedSolid(f"{vol_name}_tess", self.registry)
-                
-                # Convert OCC shape to mesh
-                mesh = pyg4ometry.geant4.solid.MeshExtractAndReduceToTriangles(oce_shape)
-                for triangle in mesh:
-                    v1, v2, v3 = triangle
-                    tess_solid.addTriangularFacet([v1, v2, v3])
-                
-                lv = g4.LogicalVolume(tess_solid, material, vol_name, self.registry)
-                print(f"✓ Created flat tessellated volume: {vol_name}")
-            else:
-                # Hierarchy mode: preserve structure
-                print("Using hierarchy mode (CSG where possible)...")
-                hierarchy_reg = pyg4ometry.pyoce.oce2Geant4(reader)
-                
-                # Get the top-level logical volume
-                world_lv = hierarchy_reg.getWorldVolume()
-                
-                # Merge all volumes from STEP into current registry
-                for lv_name, step_lv in hierarchy_reg.logicalVolumeDict.items():
-                    # Rename to avoid conflicts
-                    new_lv_name = f"{vol_name}_{lv_name}" if lv_name != world_lv.name else vol_name
-                    
-                    # Add solid to registry
-                    if hasattr(step_lv, 'solid'):
-                        solid = step_lv.solid
-                        new_solid_name = f"{vol_name}_{solid.name}"
-                        solid.name = new_solid_name
-                        if new_solid_name not in self.registry.solidDict:
-                            self.registry.solidDict[new_solid_name] = solid
-                    
-                    # Create new logical volume in target registry
-                    new_lv = g4.LogicalVolume(step_lv.solid, material, new_lv_name, self.registry)
-                    
-                    # Copy daughter volumes
-                    for pv in step_lv.daughterVolumes:
-                        # Recursively rename and add daughters
-                        daughter_lv_name = pv.logicalVolume.name
-                        new_daughter_name = f"{vol_name}_{daughter_lv_name}"
-                        
-                        if new_daughter_name in self.registry.logicalVolumeDict:
-                            daughter_lv = self.registry.logicalVolumeDict[new_daughter_name]
-                        else:
-                            continue  # Will be processed in loop
-                        
-                        # Create physical volume in new registry
-                        new_pv_name = f"{vol_name}_{pv.name}"
-                        g4.PhysicalVolume(
-                            pv.rotation.eval() if hasattr(pv.rotation, 'eval') else [0, 0, 0],
-                            pv.position.eval() if hasattr(pv.position, 'eval') else [0, 0, 0],
-                            daughter_lv,
-                            new_pv_name,
-                            new_lv,
-                            self.registry
-                        )
-                
-                # Return the top-level volume
-                lv = self.registry.logicalVolumeDict.get(vol_name, new_lv)
-                print(f"✓ Created hierarchical volume structure: {vol_name}")
-            
-            return lv
-            
-        except Exception as e:
-            import traceback
-            messagebox.showerror("Error", f"Failed to load STEP file:\n{str(e)}\n\n{traceback.format_exc()}")
-            return None
-    
-    def _load_stl_as_volume(self, stl_file, vol_name, material, lin_def):
-        """Load STL file and create tessellated solid."""
-        try:
-            import pyg4ometry.geant4 as g4
-            import pyg4ometry.stl as stl
-            
-            print(f"Loading STL file: {stl_file}")
-            reader = stl.Reader(stl_file, registry=self.registry, addRegistry=False)
-            
-            # Create tessellated solid
-            tess_solid = g4.solid.TessellatedSolid(f"{vol_name}_tess", self.registry)
-            
-            # Get mesh from STL reader
-            mesh = reader.getMesh()
-            
-            # Add triangles to tessellated solid
-            for triangle in mesh:
-                v1, v2, v3 = triangle
-                tess_solid.addTriangularFacet([list(v1), list(v2), list(v3)])
-            
-            # Create logical volume
-            lv = g4.LogicalVolume(tess_solid, material, vol_name, self.registry)
-            
-            print(f"✓ Created STL tessellated volume: {vol_name} ({len(mesh)} triangles)")
-            return lv
-            
-        except Exception as e:
-            import traceback
-            messagebox.showerror("Error", f"Failed to load STL file:\n{str(e)}\n\n{traceback.format_exc()}")
-            return None
+        """Tessellate STEP shapes, optionally retaining their assembly hierarchy."""
+        import pyg4ometry
+        import pyg4ometry.geant4 as g4
+
+        reader = pyg4ometry.pyoce.Reader(step_file)
+        labels = reader.freeShapes()
+        if labels.Size() == 0:
+            raise ValueError("The STEP file contains no free shapes")
+
+        if use_flat:
+            solid = g4.solid.TessellatedSolid(f"{vol_name}_solid", None, self.registry)
+            for index in range(1, labels.Size() + 1):
+                shape = reader.shapeTool.GetShape(labels.Value(index))
+                part = pyg4ometry.convert.oceShape_Geant4_Tessellated(
+                    f"part_{index}", shape, g4.Registry()
+                )
+                if part is None:
+                    raise ValueError(f"STEP shape {index} contains no tessellatable solid")
+                vertices, triangles = part.meshtess
+                offset = len(solid.meshtess[0])
+                for vertex in vertices:
+                    solid.addVertex(vertex)
+                for triangle in triangles:
+                    solid.addTriangle([offset + vertex for vertex in triangle])
+            return g4.LogicalVolume(solid, material, vol_name, self.registry)
+
+        staging = g4.Registry()
+        assembly = g4.AssemblyVolume(f"{vol_name}_assembly", staging)
+        for index in range(1, labels.Size() + 1):
+            label = labels.Value(index)
+            name_attribute = pyg4ometry.pyoce.TDataStd.TDataStd_Name()
+            found, name_attribute = label.FindAttribute(name_attribute.GetID(), name_attribute)
+            if not found:
+                raise ValueError(f"STEP shape {index} has no name; use flat tessellation")
+            name = f"__gdml_editor_import_root_{index}"
+            while pyg4ometry.pyoce.pythonHelpers.findOCCShapeByName(reader.shapeTool, name):
+                name += "_"
+            name_attribute.Set(pyg4ometry.pyoce.TCollection.TCollection_ExtendedString(name))
+            converted = pyg4ometry.convert.oce2Geant4(reader.shapeTool, name, oceName=True)
+            # The converter gives some solids and logical volumes the same name;
+            # addVolumeRecursive uses one rename table for both categories.
+            for number, solid in enumerate(converted.solidDict.values()):
+                solid.name = f"{vol_name}_cad_solid_{index}_{number}"
+            world = converted.getWorldVolume()
+            if not world.daughterVolumes:
+                raise ValueError(f"STEP shape {index} contains no convertible volumes")
+            for placement in world.daughterVolumes:
+                staging.addVolumeRecursive(placement)
+                placement.motherVolume = assembly
+                assembly.add(placement)
+
+        root = assembly.logicalVolume()
+        root.name = vol_name
+        root.solid.name = f"{vol_name}_solid"
+        for placement in root.daughterVolumes:
+            placement.motherVolume = root
+        self.registry.addVolumeRecursive(root)
+        for volume in staging.logicalVolumeDict.values():
+            if isinstance(volume, g4.LogicalVolume):
+                volume.material = material
+        root.material = material
+        return root
+
+    def _load_stl_as_volume(self, stl_file, vol_name, material, lunit):
+        """Load an ASCII or binary STL, scaling its unitless coordinates to mm."""
+        import pyg4ometry.geant4 as g4
+        import pyg4ometry.stl as stl
+
+        with open(stl_file, "rb") as stream:
+            header = stream.read(84)
+        binary = len(header) == 84 and Path(stl_file).stat().st_size == 84 + 50 * struct.unpack("<I", header[80:84])[0]
+        reader = stl.Reader(
+            stl_file, solidname=f"{vol_name}_solid",
+            scale={'mm': 1.0, 'cm': 10.0, 'm': 1000.0}[lunit],
+            registry=self.registry, forcebinary=binary,
+        )
+        if not reader.facet_list:
+            raise ValueError("The STL file contains no triangles")
+        return g4.LogicalVolume(reader.getSolid(), material, vol_name, self.registry)
 
 
 class InsertGDMLDialog:

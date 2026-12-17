@@ -130,3 +130,199 @@ def test_new_geometry_failure_keeps_current_document(app, monkeypatch):
     app.new_gdml()
     assert app.registry is original and app.modified
     assert errors and "registry unavailable" in errors[0][1]
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_insert_stl_round_trip(app, tmp_path, binary):
+    import vtk
+
+    source = vtk.vtkCubeSource()
+    writer = vtk.vtkSTLWriter()
+    writer.SetInputConnection(source.GetOutputPort())
+    path = tmp_path / "cube.stl"
+    writer.SetFileName(str(path))
+    if binary:
+        writer.SetFileTypeToBinary()
+    else:
+        writer.SetFileTypeToASCII()
+    assert writer.Write()
+    if binary:
+        contents = path.read_bytes()
+        path.write_bytes(b"solid" + contents[5:])
+
+    app.new_gdml()
+    dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+    dialog.shape_type.set("STL File")
+    dialog.update_parameters_ui()
+    dialog.param_vars["stl_file"].set(str(path))
+    dialog.length_unit_var.set("cm")
+    dialog.material_var.set("G4_Al")
+    dialog.pos_x.set("2")
+    dialog.rot_z.set("90")
+    dialog.insert_volume()
+    assert dialog.result is not None
+    pv = app.registry.physicalVolumeDict["new_volume_pv"]
+    assert pv.position.eval()[0] == pytest.approx(20)
+    assert pv.rotation.eval()[2] == pytest.approx(1.57079632679)
+    assert pv.logicalVolume.material.name == "G4_Al"
+    assert pv.logicalVolume.extent(True)[1][0] == pytest.approx(5)
+    output = tmp_path / "stl.gdml"
+    gdml_writer = gdml.Writer()
+    gdml_writer.addDetector(app.registry)
+    gdml_writer.write(str(output))
+    loaded = gdml.Reader(str(output)).getRegistry()
+    assert loaded.logicalVolumeDict["new_volume"].solid.type == "TessellatedSolid"
+
+
+def _write_step(path, assembly=False, multiple=False):
+    import pyg4ometry
+
+    oce = pyg4ometry.pyoce
+    application = oce.XCAFApp.XCAFApp_Application.GetApplication()
+    doc = application.NewDocument(oce.TCollection.TCollection_ExtendedString("MDTV-CAF"))
+    tool = oce.XCAFDoc.XCAFDoc_DocumentTool.ShapeTool(doc.Main())
+    shape = oce.BRepPrimAPI.BRepPrimAPI_MakeBox(10., 20., 30.).Shape()
+    part = tool.AddShape(shape, False, True)
+    if assembly:
+        root = tool.NewShape()
+        tool.AddComponent(root, part, oce.TopLoc.TopLoc_Location())
+        transform = oce.gp.gp_Trsf()
+        transform.SetTranslationPart(oce.gp.gp_Vec(40., 0., 0.))
+        tool.AddComponent(root, part, oce.TopLoc.TopLoc_Location(transform))
+        tool.UpdateAssemblies()
+    if multiple:
+        tool.AddShape(oce.BRepPrimAPI.BRepPrimAPI_MakeBox(2., 3., 4.).Shape(), False, True)
+    writer = oce.STEPCAFControl.STEPCAFControl_Writer()
+    writer.Transfer(doc)
+    writer.WriteFile(str(path))
+
+
+@pytest.mark.parametrize("flat,assembly", [(True, False), (False, False), (True, True), (False, True)])
+def test_insert_step_round_trip(app, tmp_path, flat, assembly, monkeypatch):
+    path = tmp_path / "model.step"
+    _write_step(path, assembly)
+    app.new_gdml()
+    dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+    dialog.shape_type.set("STEP File")
+    dialog.update_parameters_ui()
+    dialog.param_vars["step_file"].set(str(path))
+    dialog.param_vars["use_flat"].set(flat)
+    dialog.material_var.set("G4_Al")
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    dialog.insert_volume()
+    assert dialog.result is not None, errors
+    volume = app.registry.logicalVolumeDict["new_volume"]
+    assert volume.material.name == "G4_Al"
+    assert bool(volume.daughterVolumes) != flat
+    if assembly and flat:
+        assert volume.extent(True)[1][0] == pytest.approx(50)
+    if assembly and not flat:
+        assert len(volume.daughterVolumes) == 2
+        assert sorted(pv.position.eval()[0] for pv in volume.daughterVolumes) == pytest.approx([0, 40])
+        assert all(pv.logicalVolume.material.name == "G4_Al" for pv in volume.daughterVolumes)
+    output = tmp_path / "step.gdml"
+    writer = gdml.Writer()
+    writer.addDetector(app.registry)
+    writer.write(str(output))
+    loaded = gdml.Reader(str(output)).getRegistry()
+    assert "new_volume" in loaded.logicalVolumeDict
+
+
+def test_failed_import_leaves_registry_unchanged(app, tmp_path, monkeypatch):
+    app.new_gdml()
+    path = tmp_path / "invalid.stl"
+    path.write_text("not an STL")
+    dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+    dialog.shape_type.set("STL File")
+    dialog.update_parameters_ui()
+    dialog.param_vars["stl_file"].set(str(path))
+    dialog.material_var.set("G4_Al")
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    before = {name: dict(getattr(app.registry, name)) for name in
+              ("solidDict", "logicalVolumeDict", "physicalVolumeDict", "materialDict", "defineDict")}
+    dialog.insert_volume()
+    assert errors and dialog.result is None
+    for name, saved in before.items():
+        assert getattr(app.registry, name) == saved
+    assert not app.world_lv.daughterVolumes
+    dialog.dialog.destroy()
+
+
+def test_repeated_step_import_preserves_both_hierarchies(app, tmp_path):
+    path = tmp_path / "model.step"
+    _write_step(path, assembly=True)
+    app.new_gdml()
+    for name in ("first", "second"):
+        dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+        dialog.name_var.set(name)
+        dialog.shape_type.set("STEP File")
+        dialog.update_parameters_ui()
+        dialog.param_vars["step_file"].set(str(path))
+        dialog.material_var.set("G4_Al")
+        dialog.insert_volume()
+        assert dialog.result is not None
+    output = tmp_path / "repeated.gdml"
+    writer = gdml.Writer()
+    writer.addDetector(app.registry)
+    writer.write(str(output))
+    reloaded = gdml.Reader(str(output)).getRegistry()
+    assert len(reloaded.getWorldVolume().daughterVolumes) == 2
+    for name in ("first", "second"):
+        root = reloaded.logicalVolumeDict[name]
+        assert sorted(pv.position.eval()[0] for pv in root.daughterVolumes) == pytest.approx([0, 40])
+        assert all(pv.logicalVolume.material.name == "G4_Al" for pv in root.daughterVolumes)
+
+
+def test_failed_placement_rolls_back_import(app, tmp_path, monkeypatch):
+    path = tmp_path / "model.step"
+    _write_step(path)
+    app.new_gdml()
+    before = {name: dict(getattr(app.registry, name)) for name in
+              ("solidDict", "logicalVolumeDict", "physicalVolumeDict", "materialDict", "defineDict")}
+    dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+    dialog.shape_type.set("STEP File")
+    dialog.update_parameters_ui()
+    dialog.param_vars["step_file"].set(str(path))
+    dialog.param_vars["use_flat"].set(True)
+    dialog.material_var.set("G4_Al")
+    make_placement = g4.PhysicalVolume
+
+    def fail_after_placement(*args, **kwargs):
+        make_placement(*args, **kwargs)
+        raise ValueError("placement failure")
+
+    monkeypatch.setattr(g4, "PhysicalVolume", fail_after_placement)
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    dialog.insert_volume()
+    assert errors and "placement failure" in errors[0][1] and dialog.result is None
+    for name, saved in before.items():
+        assert getattr(app.registry, name) == saved
+    assert not app.world_lv.daughterVolumes
+    dialog.dialog.destroy()
+
+
+@pytest.mark.parametrize("flat", [True, False])
+def test_step_multiple_free_shapes(app, tmp_path, flat):
+    path = tmp_path / "multiple.step"
+    _write_step(path, multiple=True)
+    app.new_gdml()
+    dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
+    dialog.shape_type.set("STEP File")
+    dialog.update_parameters_ui()
+    dialog.param_vars["step_file"].set(str(path))
+    dialog.param_vars["use_flat"].set(flat)
+    dialog.material_var.set("G4_Al")
+    dialog.insert_volume()
+    assert dialog.result is not None
+    volume = app.registry.logicalVolumeDict["new_volume"]
+    if not flat:
+        assert len(volume.daughterVolumes) == 2
+        assert sorted(pv.logicalVolume.extent(True)[1][0] for pv in volume.daughterVolumes) == pytest.approx([2, 10])
+    writer = gdml.Writer()
+    writer.addDetector(app.registry)
+    output = tmp_path / "multiple.gdml"
+    writer.write(str(output))
+    assert "new_volume" in gdml.Reader(str(output)).getRegistry().logicalVolumeDict
