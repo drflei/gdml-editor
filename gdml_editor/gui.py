@@ -2614,8 +2614,8 @@ class GDMLEditorApp:
         # Close button
         ttk.Button(progress_window, text="Close", command=progress_window.destroy).pack(pady=10)
         
-        result_text.insert(tk.END, "Initializing overlap check...\\n")
-        result_text.insert(tk.END, "="*60 + "\\n\\n")
+        result_text.insert(tk.END, "Initializing overlap check...\n")
+        result_text.insert(tk.END, "="*60 + "\n\n")
         result_text.update()
         
         try:
@@ -2624,7 +2624,7 @@ class GDMLEditorApp:
             # Get world volume
             world_lv = self.registry.worldVolume
             if not world_lv:
-                result_text.insert(tk.END, "Error: No world volume found\\n")
+                result_text.insert(tk.END, "Error: No world volume found\n")
                 return
             
             # Check if geometry contains tessellated solids
@@ -2634,7 +2634,8 @@ class GDMLEditorApp:
             def check_for_tessellated(lv):
                 nonlocal has_tessellated, total_volumes
                 total_volumes += 1
-                if hasattr(lv.solid, 'type') and lv.solid.type == 'TessellatedSolid':
+                solid = getattr(lv, 'solid', None)  # assembly volumes have no solid
+                if getattr(solid, 'type', None) == 'TessellatedSolid':
                     has_tessellated = True
                     return
                 for pv in lv.daughterVolumes:
@@ -2643,35 +2644,35 @@ class GDMLEditorApp:
             
             check_for_tessellated(world_lv)
             
-            result_text.insert(tk.END, f"World volume: {world_lv.name}\\n")
-            result_text.insert(tk.END, f"Total volumes: {total_volumes}\\n")
-            result_text.insert(tk.END, f"Daughter volumes: {len(world_lv.daughterVolumes)}\\n\\n")
+            result_text.insert(tk.END, f"World volume: {world_lv.name}\n")
+            result_text.insert(tk.END, f"Total volumes: {total_volumes}\n")
+            result_text.insert(tk.END, f"Daughter volumes: {len(world_lv.daughterVolumes)}\n\n")
             
             if has_tessellated:
-                result_text.insert(tk.END, "⚠ WARNING: Tessellated Solids Detected\\n")
-                result_text.insert(tk.END, "="*60 + "\\n\\n")
-                result_text.insert(tk.END, "This geometry contains tessellated solids (STL meshes).\\n\\n")
-                result_text.insert(tk.END, "pyg4ometry's mesh-based overlap checking can crash\\n")
-                result_text.insert(tk.END, "on complex tessellated geometries due to CGAL library\\n")
-                result_text.insert(tk.END, "limitations with high polygon counts.\\n\\n")
-                result_text.insert(tk.END, "Recommended alternatives:\\n\\n")
-                result_text.insert(tk.END, "1. Visual inspection:\\n")
-                result_text.insert(tk.END, "   Use the VTK viewer to visually inspect overlaps\\n\\n")
-                result_text.insert(tk.END, "2. Export and check in Geant4:\\n")
-                result_text.insert(tk.END, "   a) Save the GDML file\\n")
-                result_text.insert(tk.END, "   b) Create a Geant4 macro with:\\n")
-                result_text.insert(tk.END, "      /geometry/test/run\\n\\n")
-                result_text.insert(tk.END, "3. Simplify STL meshes:\\n")
-                result_text.insert(tk.END, "   Reduce polygon count before conversion\\n\\n")
+                result_text.insert(tk.END, "⚠ WARNING: Tessellated Solids Detected\n")
+                result_text.insert(tk.END, "="*60 + "\n\n")
+                result_text.insert(tk.END, "This geometry contains tessellated solids (STL meshes).\n\n")
+                result_text.insert(tk.END, "pyg4ometry's mesh-based overlap checking can crash\n")
+                result_text.insert(tk.END, "on complex tessellated geometries due to CGAL library\n")
+                result_text.insert(tk.END, "limitations with high polygon counts.\n\n")
+                result_text.insert(tk.END, "Recommended alternatives:\n\n")
+                result_text.insert(tk.END, "1. Visual inspection:\n")
+                result_text.insert(tk.END, "   Use the VTK viewer to visually inspect overlaps\n\n")
+                result_text.insert(tk.END, "2. Export and check in Geant4:\n")
+                result_text.insert(tk.END, "   a) Save the GDML file\n")
+                result_text.insert(tk.END, "   b) Create a Geant4 macro with:\n")
+                result_text.insert(tk.END, "      /geometry/test/run\n\n")
+                result_text.insert(tk.END, "3. Simplify STL meshes:\n")
+                result_text.insert(tk.END, "   Reduce polygon count before conversion\n\n")
                 result_text.update()
                 return
             
-            result_text.insert(tk.END, f"Checking {len(world_lv.daughterVolumes)} daughter volumes\\n\\n")
-            result_text.insert(tk.END, "This uses mesh-based overlap detection.\\n")
-            result_text.insert(tk.END, "Checking for:\\n")
-            result_text.insert(tk.END, "  • Daughter-daughter overlaps\\n")
-            result_text.insert(tk.END, "  • Coplanar surface overlaps\\n")
-            result_text.insert(tk.END, "  • Protrusions from mother volume\\n\\n")
+            result_text.insert(tk.END, f"Checking {len(world_lv.daughterVolumes)} daughter volumes\n\n")
+            result_text.insert(tk.END, "This uses mesh-based overlap detection.\n")
+            result_text.insert(tk.END, "Checking for:\n")
+            result_text.insert(tk.END, "  • Daughter-daughter overlaps\n")
+            result_text.insert(tk.END, "  • Coplanar surface overlaps\n")
+            result_text.insert(tk.END, "  • Protrusions from mother volume\n\n")
             result_text.update()
             
             # Counter for overlaps
@@ -2689,9 +2690,9 @@ class GDMLEditorApp:
             logger.setLevel(logging.ERROR)
             
             try:
-                result_text.insert(tk.END, "Running overlap checks (this may take a while)...\\n")
-                result_text.insert(tk.END, "\\nNote: Overlap checking on tessellated/STL geometries\\n")
-                result_text.insert(tk.END, "may be slow or unstable due to mesh complexity.\\n\\n")
+                result_text.insert(tk.END, "Running overlap checks (this may take a while)...\n")
+                result_text.insert(tk.END, "\nNote: Overlap checking on tessellated/STL geometries\n")
+                result_text.insert(tk.END, "may be slow or unstable due to mesh complexity.\n\n")
                 result_text.update()
                 
                 try:
@@ -2702,36 +2703,36 @@ class GDMLEditorApp:
                     # Get logged overlap messages
                     log_output = log_capture.getvalue()
                     
-                    result_text.insert(tk.END, "\\n" + "="*60 + "\\n")
-                    result_text.insert(tk.END, "OVERLAP CHECK RESULTS\\n")
-                    result_text.insert(tk.END, "="*60 + "\\n\\n")
+                    result_text.insert(tk.END, "\n" + "="*60 + "\n")
+                    result_text.insert(tk.END, "OVERLAP CHECK RESULTS\n")
+                    result_text.insert(tk.END, "="*60 + "\n\n")
                     
                     if n_overlaps[0] > 0:
-                        result_text.insert(tk.END, f"⚠ FOUND {n_overlaps[0]} OVERLAP(S)\\n\\n")
+                        result_text.insert(tk.END, f"⚠ FOUND {n_overlaps[0]} OVERLAP(S)\n\n")
                         if log_output:
-                            result_text.insert(tk.END, "Details:\\n")
-                            result_text.insert(tk.END, "-" * 60 + "\\n")
+                            result_text.insert(tk.END, "Details:\n")
+                            result_text.insert(tk.END, "-" * 60 + "\n")
                             result_text.insert(tk.END, log_output)
-                        result_text.insert(tk.END, "\\n" + "-" * 60 + "\\n")
-                        result_text.insert(tk.END, "\\nYou can visualize the overlaps by viewing the geometry.\\n")
-                        result_text.insert(tk.END, "Overlaps will be highlighted in the VTK viewer.\\n")
+                        result_text.insert(tk.END, "\n" + "-" * 60 + "\n")
+                        result_text.insert(tk.END, "\nYou can visualize the overlaps by viewing the geometry.\n")
+                        result_text.insert(tk.END, "Overlaps will be highlighted in the VTK viewer.\n")
                     else:
-                        result_text.insert(tk.END, "✓ No overlaps detected\\n\\n")
-                        result_text.insert(tk.END, "Geometry appears to be valid!\\n")
+                        result_text.insert(tk.END, "✓ No overlaps detected\n\n")
+                        result_text.insert(tk.END, "Geometry appears to be valid!\n")
                         
                 except (MemoryError, SystemError, OSError) as mesh_error:
-                    result_text.insert(tk.END, "\\n" + "="*60 + "\\n")
-                    result_text.insert(tk.END, "⚠ OVERLAP CHECK FAILED\\n")
-                    result_text.insert(tk.END, "="*60 + "\\n\\n")
-                    result_text.insert(tk.END, f"Error: {str(mesh_error)}\\n\\n")
-                    result_text.insert(tk.END, "The mesh-based overlap checking failed, possibly due to:\\n")
-                    result_text.insert(tk.END, "  • Very complex tessellated/STL geometries\\n")
-                    result_text.insert(tk.END, "  • High polygon count meshes\\n")
-                    result_text.insert(tk.END, "  • Memory constraints\\n\\n")
-                    result_text.insert(tk.END, "Consider:\\n")
-                    result_text.insert(tk.END, "  • Simplifying STL meshes before conversion\\n")
-                    result_text.insert(tk.END, "  • Checking overlaps in Geant4 directly\\n")
-                    result_text.insert(tk.END, "  • Using VTK viewer for visual inspection\\n")
+                    result_text.insert(tk.END, "\n" + "="*60 + "\n")
+                    result_text.insert(tk.END, "⚠ OVERLAP CHECK FAILED\n")
+                    result_text.insert(tk.END, "="*60 + "\n\n")
+                    result_text.insert(tk.END, f"Error: {str(mesh_error)}\n\n")
+                    result_text.insert(tk.END, "The mesh-based overlap checking failed, possibly due to:\n")
+                    result_text.insert(tk.END, "  • Very complex tessellated/STL geometries\n")
+                    result_text.insert(tk.END, "  • High polygon count meshes\n")
+                    result_text.insert(tk.END, "  • Memory constraints\n\n")
+                    result_text.insert(tk.END, "Consider:\n")
+                    result_text.insert(tk.END, "  • Simplifying STL meshes before conversion\n")
+                    result_text.insert(tk.END, "  • Checking overlaps in Geant4 directly\n")
+                    result_text.insert(tk.END, "  • Using VTK viewer for visual inspection\n")
                 
             finally:
                 logger.removeHandler(handler)
@@ -2740,7 +2741,7 @@ class GDMLEditorApp:
             result_text.see(tk.END)
             
         except Exception as e:
-            result_text.insert(tk.END, f"\\nError during overlap check:\\n{str(e)}\\n\\n")
+            result_text.insert(tk.END, f"\nError during overlap check:\n{str(e)}\n\n")
             import traceback
             result_text.insert(tk.END, traceback.format_exc())
     
