@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
 ### Added
 - The VTK viewer opens in a "VTK Viewer" tab beside Volumes & Placements on Linux/X11 (other platforms keep the separate window); View → "View in VTK (separate window)" detaches it.
 - Right-click a row in Geometry Structure to hide or show it (with its daughters) in a running VTK viewer, or show all hidden volumes.
