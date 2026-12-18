@@ -82,6 +82,8 @@ main()
 
 The default world is a 1000 × 1000 × 1000 mm box filled with `G4_AIR`. Its dimensions and material can be edited. A new geometry is not written until you save it.
 
+Drag the divider between the geometry structure and the right-hand tabs to resize the panels.
+
 Editing creates a new solid for the selected logical volume, so other volumes and solids sharing the original are unchanged. All placements of the selected logical volume use the new dimensions. Other solid types, including tessellated and Boolean solids, cannot be edited in this dialog.
 
 The bottom-right panel displays the selected placement's name, copy number, position, and rotation. Ordinary placements can be edited; existing units and GDML expressions are retained. The parent and logical volume cannot be changed after insertion. Scale is displayed and preserved. Click **New** to place an existing logical volume in a parent (position in mm, rotation in radians). **Remove** deletes the selected placement and, if it was the last placement, its logical volume; daughter placements and any logical volumes losing their last placement are also removed. Shared logical volumes are retained. Removal is blocked if it would invalidate a border or skin surface. A placement belongs to its parent logical volume, so changes affect every instance of that parent. Generated replica, division, and parameterised copies are individually selectable but their placement properties are read-only. Logical definitions are shared by all their placements. The world and any unplaced logical volumes are also listed so their definitions remain editable.

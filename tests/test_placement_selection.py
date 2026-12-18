@@ -203,3 +203,45 @@ def test_right_panel_has_viewer_and_properties_tabs(editor):
     app, *_ = editor
     titles = [app.left_notebook.tab(tab, "text") for tab in app.left_notebook.tabs()]
     assert titles == ["VTK Viewer", "Volumes & Placements"]
+
+
+def test_dragging_main_divider_resizes_panels_and_embedded_viewer(editor, monkeypatch):
+    app, *_ = editor
+    app.root.deiconify()
+    app.viewer_embedded = True
+    app.viewer_temp_file = "unused"
+    app.viewer_process = type("Running", (), {"poll": lambda self: None})()
+    commands = []
+    monkeypatch.setattr(app, "_write_viewer_command", commands.append)
+    app.left_notebook.select(app.viewer_tab)
+    app.root.update()
+
+    pane = app.left_notebook.master
+    sash = pane.sashpos(0)
+    left = pane.nametowidget(pane.panes()[0])
+    left_width = left.winfo_width()
+    right_width = app.left_notebook.winfo_width()
+    assert pane.identify(sash + 7, 100) == 0
+    pane.event_generate("<ButtonPress-1>", x=sash + 7, y=100)
+    pane.event_generate("<B1-Motion>", x=sash + 107, y=100)
+    pane.event_generate("<ButtonRelease-1>", x=sash + 107, y=100)
+    app.root.update()
+    assert pane.sashpos(0) >= sash + 90
+    assert left.winfo_width() >= left_width + 90
+    assert app.left_notebook.winfo_width() <= right_width - 90
+
+    moved = pane.sashpos(0)
+    pane.event_generate("<ButtonPress-1>", x=moved + 7, y=100)
+    pane.event_generate("<B1-Motion>", x=moved - 43, y=100)
+    pane.event_generate("<ButtonRelease-1>", x=moved - 43, y=100)
+    app.root.update()
+    assert pane.sashpos(0) <= moved - 45
+
+    completed = tk.BooleanVar(value=False)
+    app.root.after(150, lambda: completed.set(True))
+    app.root.wait_variable(completed)
+    assert commands[-1] == {
+        "action": "resize",
+        "width": max(app.viewer_host.winfo_width(), 50),
+        "height": max(app.viewer_host.winfo_height(), 50),
+    }

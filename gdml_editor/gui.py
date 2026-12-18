@@ -1425,6 +1425,7 @@ class GDMLEditorApp:
         self.materials_menu = materials_menu
         
         # Main container with paned window
+        ttk.Style(self.root).configure("Sash", sashthickness=10, sashrelief=tk.RAISED)
         main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         main_paned.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
