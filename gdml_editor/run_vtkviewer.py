@@ -49,6 +49,7 @@ EXAMPLES:
 import sys
 import os
 import argparse
+from collections import deque
 
 # FIX: Clear any cached VtkViewer modules that cause the frozen runpy warning
 # This must happen before any pyg4ometry imports
@@ -345,23 +346,54 @@ def change_material(reg, volume_name, material_name):
 
 
 class PlacementVisibility:
-    """Track viewer-only visibility by physical placement name."""
+    """Track viewer-only visibility by physical placement instance path."""
 
     def __init__(self, viewer):
         self.viewer = viewer
         self.hidden = set()
         self.history = []
         self.placement_props = {}
+        self.actor_keys = {}
+        self.pending_paths = {}
         self.section_props = set()
         self.sections_visible = True
         add_mesh = viewer.addMesh
+        add_logical_volume = viewer.addLogicalVolume
+
+        def tracked_add_logical_volume(logical, *args, **kwargs):
+            self.pending_paths.clear()
+
+            def visit(volume, path):
+                for pv in volume.daughterVolumes:
+                    child = pv.logicalVolume
+                    visible = viewer.getVisOptions(pv).visible
+                    if pv.type == "placement":
+                        child_path = path + ((pv.name, 0),)
+                        if visible and child.type != "assembly" and child.mesh is not None:
+                            self.pending_paths.setdefault(pv.name, deque()).append(child_path)
+                        visit(child, child_path)
+                    elif visible and pv.type in ("replica", "division", "parametrised"):
+                        for index, _ in enumerate(zip(pv.meshes, pv.transforms)):
+                            self.pending_paths.setdefault(pv.name, deque()).append(path + ((pv.name, index),))
+
+            visit(logical, ())
+            return add_logical_volume(logical, *args, **kwargs)
 
         def tracked_add_mesh(pv_name, *args, **kwargs):
             props = viewer.ren.GetViewProps()
             before = props.GetNumberOfItems()
+            actor_count = len(viewer.actors)
             result = add_mesh(pv_name, *args, **kwargs)
             created = [props.GetItemAsObject(i) for i in range(before, props.GetNumberOfItems())]
-            self.placement_props.setdefault(("placement", pv_name + "_actor"), []).extend(created)
+            if kwargs.get("overlap", False):
+                return result
+            paths = self.pending_paths.get(pv_name, [])
+            if not paths:
+                raise ValueError(f"No instance path for rendered placement '{pv_name}'")
+            key = paths.popleft()
+            self.placement_props.setdefault(key, []).extend(created)
+            for actor in viewer.actors[actor_count:]:
+                self.actor_keys[actor] = key
             for prop in created:
                 mapper = prop.GetMapper() if hasattr(prop, "GetMapper") else None
                 connection = mapper.GetInputConnection(0, 0) if mapper else None
@@ -370,11 +402,10 @@ class PlacementVisibility:
             return result
 
         viewer.addMesh = tracked_add_mesh
+        viewer.addLogicalVolume = tracked_add_logical_volume
 
-    @staticmethod
-    def actor_key(actor):
-        name = getattr(actor, "name", None)
-        return ("placement", name) if name is not None else ("world", "")
+    def actor_key(self, actor):
+        return self.actor_keys.get(actor, ())
 
     def apply(self):
         for actor in self.viewer.actors:
@@ -389,6 +420,8 @@ class PlacementVisibility:
 
     def clear_scene(self):
         self.placement_props.clear()
+        self.actor_keys.clear()
+        self.pending_paths.clear()
         self.section_props.clear()
 
     def toggle_sections(self):
@@ -426,7 +459,7 @@ class PlacementVisibility:
         self.hidden.add(key)
         self.history.append(key)
         self.apply()
-        print(f"Hidden: {key[1] if key[0] == 'placement' else 'world boundary'}")
+        print(f"Hidden: {key if key else 'world boundary'}")
         return True
 
     def hide_key(self, key):
@@ -449,7 +482,7 @@ class PlacementVisibility:
         key = self.history.pop()
         self.hidden.remove(key)
         self.restore(key)
-        print(f"Restored: {key[1] if key[0] == 'placement' else 'world boundary'}")
+        print(f"Restored: {key if key else 'world boundary'}")
         return True
 
     def show_all(self):
@@ -751,15 +784,15 @@ if __name__ == "__main__":
                 command = json.loads(line)
                 action = command.get("action")
                 if action != "resize":
-                    print(f"Editor command: {action} {len(command.get('names', []))} placement(s)")
+                    print(f"Editor command: {action} {len(command.get('paths', []))} placement(s)")
                 if action == "resize":
                     viewer.renWin.SetSize(int(command["width"]), int(command["height"]))
                     continue
                 if action == "show_all":
                     visibility.show_all()
                     continue
-                for name in command.get("names", []):
-                    key = ("placement", name + "_actor") if name else ("world", "")
+                for path in command.get("paths", []):
+                    key = tuple((name, index) for name, index in path)
                     if action == "hide":
                         visibility.hide_key(key)
                     elif action == "show":

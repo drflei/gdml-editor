@@ -28,6 +28,59 @@ modules_to_clear = [k for k in sys.modules.keys() if 'VtkViewer' in k]
 for mod in modules_to_clear:
     del sys.modules[mod]
 
+
+def _parse_compound_formula(formula):
+    """Parse an element formula, including parenthesized groups."""
+    if not isinstance(formula, str) or not formula.strip():
+        return None
+
+    index = 0
+    length = len(formula)
+
+    def parse_group(stop_on_close=False):
+        nonlocal index
+        counts = {}
+        closed = False
+        while index < length:
+            char = formula[index]
+            if char == ")" and stop_on_close:
+                index += 1
+                closed = True
+                break
+            if char == "(":
+                index += 1
+                nested = parse_group(stop_on_close=True)
+                if nested is None or not nested:
+                    return None
+                multiplier_match = re.match(r"\d+", formula[index:])
+                multiplier = int(multiplier_match.group()) if multiplier_match else 1
+                if multiplier_match:
+                    index += len(multiplier_match.group())
+                for symbol, count in nested.items():
+                    counts[symbol] = counts.get(symbol, 0) + count * multiplier
+                continue
+            if char == ")" or not char.isalpha():
+                return None
+            match = re.match(r"[A-Z][a-z]*", formula[index:])
+            if not match:
+                return None
+            symbol = match.group()
+            index += len(symbol)
+            count_match = re.match(r"\d+", formula[index:])
+            count = int(count_match.group()) if count_match else 1
+            if count_match:
+                index += len(count_match.group())
+            counts[symbol] = counts.get(symbol, 0) + count
+        if stop_on_close:
+            return counts if closed else None
+        return counts
+
+    parsed = parse_group()
+    if parsed is None or index != length:
+        return None
+    return parsed
+
+
 class UserMaterialDatabase:
     """Persistent store for user-defined compound and mixture materials."""
 
@@ -169,7 +222,8 @@ class MaterialDefinitionDialog:
             return
         raw = self.composition_var.get().strip()
         if self.type_var.get() == "compound":
-            if not re.fullmatch(r"(?:[A-Z][a-z]?\d*)+", raw):
+            parsed_formula = _parse_compound_formula(raw)
+            if parsed_formula is None or any(symbol not in self.ELEMENTS for symbol in parsed_formula):
                 messagebox.showerror("Error", "Enter a valid molecular formula.")
                 return
             composition = raw
@@ -1422,6 +1476,7 @@ class GDMLEditorApp:
         self.volume_tree.column('copy', width=55, stretch=False)
         self.volume_tree.column('logical', width=130)
         self.volume_rows = {}
+        self.volume_visibility_paths = {}
         self.placement_occurrences = {}
         self.volume_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.volume_tree.yview)
@@ -1832,6 +1887,7 @@ class GDMLEditorApp:
         previous = select or (self.volume_rows.get(old_selection[0]) if old_selection else None)
         self.volume_tree.delete(*self.volume_tree.get_children())
         self.volume_rows.clear()
+        self.volume_visibility_paths.clear()
         self.placement_occurrences = {}
         self.clear_physical_properties()
         self.update_model_label()
@@ -1843,7 +1899,7 @@ class GDMLEditorApp:
         occurrences = {}
         reached = set()
 
-        def build(lv, path):
+        def build(lv, path, instance_path):
             nodes = []
             reached.add(lv.name)
             for pv in getattr(lv, "daughterVolumes", ()):
@@ -1853,29 +1909,45 @@ class GDMLEditorApp:
                 if pv.type == "placement":
                     instance = occurrences.get(pv.name, 0)
                     occurrences[pv.name] = instance + 1
+                    child_path = instance_path + ((pv.name, 0),) if instance_path is not None else None
                     nodes.append({"key": ("pv", pv.name, instance or None), "pv": pv, "instance": instance,
+                                  "viewer_path": child_path,
                                   "label": pv.name, "logical": child.name,
-                                  "children": build(child, below) if below else []})
+                                  "children": build(child, below, child_path) if below else []})
                     continue
                 count = len(pv.transforms)
                 if pv.type == "replica":
                     count = min(count, int(evaluateToFloat(self.registry, pv.nreplicas)))
                 for index in range(count):
+                    child_path = instance_path + ((pv.name, index),) if instance_path is not None else None
                     nodes.append({"key": ("pv", pv.name, index), "pv": None, "copy": index,
+                                  "viewer_path": child_path,
                                   "label": f"{pv.name} ({pv.type})", "logical": child.name,
-                                  "children": build(child, below) if below else []})
+                                  "children": build(child, below, child_path) if below else []})
             return nodes
 
         roots = [{"key": ("world", None, None), "pv": None, "copy": "",
+                  "viewer_path": (),
                   "label": f"{self.world_lv.name} (world)", "logical": self.world_lv.name,
-                  "children": build(self.world_lv, (self.world_lv.name,))}]
+                  "children": build(self.world_lv, (self.world_lv.name,), ())}]
         children_of_pv = {pv.logicalVolume.name for pv in self.registry.physicalVolumeDict.values()}
         for name in sorted(set(self.registry.logicalVolumeDict) - reached - children_of_pv):
             lv = self.registry.logicalVolumeDict[name]
             roots.append({"key": ("logical", name, None), "pv": None, "copy": "",
+                          "viewer_path": None,
                           "label": f"{name} (unplaced)", "logical": name,
-                          "children": build(lv, (name,))})
+                          "children": build(lv, (name,), None)})
         self.placement_occurrences = occurrences
+
+        def collect_paths(node):
+            paths = [node["viewer_path"]] if node["viewer_path"] is not None else []
+            for child in node["children"]:
+                paths.extend(collect_paths(child))
+            node["subtree_paths"] = paths
+            return paths
+
+        for root in roots:
+            collect_paths(root)
 
         def copy_of(node):
             pv = node["pv"]
@@ -1894,6 +1966,7 @@ class GDMLEditorApp:
         def insert(node, parent_iid):
             iid = f"row{len(self.volume_rows)}"
             self.volume_rows[iid] = node["key"]
+            self.volume_visibility_paths[iid] = node["subtree_paths"]
             self.volume_tree.insert(parent_iid, tk.END, iid=iid, text=node["label"], open=True,
                                     values=(copy_of(node), node["logical"]))
             for child in node["children"]:
@@ -1949,21 +2022,12 @@ class GDMLEditorApp:
             self.structure_menu.grab_release()
         return "break"
 
-    def selected_placement_names(self):
-        """Placement names of the selected row and everything below it."""
+    def selected_placement_paths(self):
+        """Instance paths of the selected row and everything below it."""
         selection = self.volume_tree.selection()
         if not selection:
             return []
-        names, stack = [], [selection[0]]
-        while stack:
-            iid = stack.pop()
-            kind, name, _ = self.volume_rows[iid]
-            if kind == "world":
-                names.append("")
-            elif kind == "pv" and name not in names:
-                names.append(name)
-            stack.extend(self.volume_tree.get_children(iid))
-        return names
+        return self.volume_visibility_paths[selection[0]]
 
     def send_viewer_visibility(self, action):
         """Ask the running VTK viewer to hide or show placements."""
@@ -1972,8 +2036,8 @@ class GDMLEditorApp:
             return
         command = {"action": action}
         if action != "show_all":
-            command["names"] = self.selected_placement_names()
-            if not command["names"]:
+            command["paths"] = self.selected_placement_paths()
+            if not command["paths"]:
                 return
         self._write_viewer_command(command)
         self.status_var.set(f"VTK viewer: {action.replace('_', ' ')}")
@@ -2073,7 +2137,10 @@ class GDMLEditorApp:
         density *= {"g/cm3": 1.0, "mg/cm3": 1e-3, "kg/m3": 1e-3}.get(data.get("density_unit", "g/cm3"), 1.0)
         components = data["composition"]
         if isinstance(components, str):
-            components = [(symbol, int(count or 1)) for symbol, count in re.findall(r"([A-Z][a-z]?)(\d*)", components)]
+            parsed = _parse_compound_formula(components)
+            if parsed is None:
+                raise ValueError(f"Invalid molecular formula for material '{name}'")
+            components = list(parsed.items())
             number_of_components = len(components)
         else:
             number_of_components = len(components)
@@ -2086,7 +2153,7 @@ class GDMLEditorApp:
         material = g4.MaterialCompound(**kwargs)
         for item in components:
             symbol, value = (item if isinstance(item, tuple) else (item["element"], item["fraction"]))
-            element = g4.nist_element_2geant4Element(symbol, self.registry)
+            element = g4.nist_element_2geant4Element(f"G4_{symbol}", self.registry)
             if isinstance(data["composition"], str):
                 material.add_element_natoms(element, value)
             else:
@@ -2143,6 +2210,13 @@ class GDMLEditorApp:
                 messagebox.showerror("Error", f"Failed to assign material '{new_material}' to {volume_name}:\n{e2}")
                 return
 
+        if hasattr(self.registry, "materialUsageCount"):
+            self.registry.materialUsageCount.clear()
+            for logical_volume in getattr(self.registry, "logicalVolumeDict", {}).values():
+                if getattr(logical_volume, "type", None) == "logical":
+                    material = getattr(logical_volume, "material", None)
+                    material_name = material.name if hasattr(material, "name") else str(material)
+                    self.registry.materialUsageCount[material_name] += 1
         self.modified = True
         self.status_var.set(f"✓ Changed {volume_name}: {old_material} → {new_material}")
         self._update_viewer()

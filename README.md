@@ -94,7 +94,7 @@ To view the geometry in 3D: View → View in VTK
 
 Right-click a volume to display its logical volume and physical placement names. Right-drag still zooms.
 
-In the VTK window, point at a volume and press **H** to hide it, **U** to restore the most recently hidden volume, or **V** to show all hidden volumes. Hiding affects the selected physical placement (including repeated instances of that placement), not its daughters. It is temporary, does not change the GDML, and remains in effect while the viewer reloads geometry. With the viewer running, right-click a row in the Geometry Structure panel to hide or show that placement and its daughters, or to show all hidden volumes. On Linux the viewer is embedded in the "VTK Viewer" tab on the right, next to the "Volumes & Placements" tab; View → "View in VTK (separate window)" detaches it.
+In the VTK window, point at a volume and press **H** to hide it, **U** to restore the most recently hidden volume, or **V** to show all hidden volumes. Hiding affects only the selected placement instance, not its daughters or other instances of the same volume. It is temporary, does not change the GDML, and remains in effect while the viewer reloads geometry. With the viewer running, right-click a row in the Geometry Structure panel to hide or show that instance and its daughters, or to show all hidden volumes. On Linux the viewer is embedded in the "VTK Viewer" tab on the right, next to the "Volumes & Placements" tab; View → "View in VTK (separate window)" detaches it.
 
 Press **X** to toggle the colored origin cross-section highlights; **C** separately toggles the clipping plane.
 

@@ -175,8 +175,28 @@ def test_structure_menu_sends_hide_for_row_and_daughters(editor, tmp_path):
     app.send_viewer_visibility("hide")
     app.send_viewer_visibility("show_all")
     lines = (tmp_path / "view.gdml.viewcmd").read_text().splitlines()
-    assert json.loads(lines[0]) == {"action": "hide", "names": ["outer", "inner"]}
+    assert json.loads(lines[0]) == {"action": "hide", "paths": [[["outer", 0]], [["outer", 0], ["inner", 0]]]}
     assert json.loads(lines[1]) == {"action": "show_all"}
+
+
+def test_structure_menu_targets_only_selected_repeated_instance(editor, tmp_path):
+    import json
+
+    app, registry, world, child = editor
+    parent = g4.LogicalVolume(g4.solid.Box("parent_s", 40, 40, 40, registry), "G4_AIR", "parent", registry)
+    for name in ("left", "right"):
+        g4.PhysicalVolume([0, 0, 0], [0, 0, 0], parent, name, world, registry)
+    g4.PhysicalVolume([0, 0, 0], [0, 0, 0], child, "inner", parent, registry)
+    app.populate_volume_tree()
+    app.viewer_temp_file = str(tmp_path / "view.gdml")
+    app.viewer_process = type("Running", (), {"poll": lambda self: None})()
+    select(app, ("pv", "inner", 1))
+    app.send_viewer_visibility("hide")
+    command = json.loads((tmp_path / "view.gdml.viewcmd").read_text())
+    assert command == {"action": "hide", "paths": [[["right", 0], ["inner", 0]]]}
+    app.search_var.set("right")
+    select(app, ("pv", "right", None))
+    assert app.selected_placement_paths() == [(("right", 0),), (("right", 0), ("inner", 0))]
 
 
 def test_right_panel_has_viewer_and_properties_tabs(editor):
