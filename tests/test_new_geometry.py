@@ -1,5 +1,7 @@
 """Tests for creating and saving an untitled world-only geometry."""
 
+import math
+
 import pytest
 
 tk = pytest.importorskip("tkinter")
@@ -133,10 +135,12 @@ def test_new_geometry_failure_keeps_current_document(app, monkeypatch):
 
 
 @pytest.mark.parametrize("binary", [False, True])
-def test_insert_stl_round_trip(app, tmp_path, binary):
+@pytest.mark.parametrize("center", [True, False])
+def test_insert_stl_round_trip(app, tmp_path, binary, center):
     import vtk
 
     source = vtk.vtkCubeSource()
+    source.SetCenter(4, -3, 2)
     writer = vtk.vtkSTLWriter()
     writer.SetInputConnection(source.GetOutputPort())
     path = tmp_path / "cube.stl"
@@ -154,6 +158,8 @@ def test_insert_stl_round_trip(app, tmp_path, binary):
     dialog = gui.InsertVolumeDialog(app.root, app.registry, app.world_lv)
     dialog.shape_type.set("STL File")
     dialog.update_parameters_ui()
+    assert dialog.param_vars["center_stl"].get()
+    dialog.param_vars["center_stl"].set(center)
     dialog.param_vars["stl_file"].set(str(path))
     dialog.length_unit_var.set("cm")
     dialog.material_var.set("G4_Al")
@@ -165,13 +171,19 @@ def test_insert_stl_round_trip(app, tmp_path, binary):
     assert pv.position.eval()[0] == pytest.approx(20)
     assert pv.rotation.eval()[2] == pytest.approx(1.57079632679)
     assert pv.logicalVolume.material.name == "G4_Al"
-    assert pv.logicalVolume.extent(True)[1][0] == pytest.approx(5)
+    expected = [[-5, -5, -5], [5, 5, 5]] if center else [[35, -35, 15], [45, -25, 25]]
+    for bound, wanted in zip(pv.logicalVolume.extent(True), expected):
+        assert bound == pytest.approx(wanted)
     output = tmp_path / "stl.gdml"
     gdml_writer = gdml.Writer()
     gdml_writer.addDetector(app.registry)
     gdml_writer.write(str(output))
     loaded = gdml.Reader(str(output)).getRegistry()
     assert loaded.logicalVolumeDict["new_volume"].solid.type == "TessellatedSolid"
+    for bound, wanted in zip(loaded.logicalVolumeDict["new_volume"].extent(True), expected):
+        assert bound == pytest.approx(wanted)
+    assert loaded.physicalVolumeDict["new_volume_pv"].position.eval() == pytest.approx([20, 0, 0])
+    assert loaded.physicalVolumeDict["new_volume_pv"].rotation.eval()[2] == pytest.approx(math.pi / 2)
 
 
 def _write_step(path, assembly=False, multiple=False):

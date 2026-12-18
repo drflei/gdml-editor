@@ -90,7 +90,7 @@ The bottom-right panel displays the selected placement's name, copy number, posi
 
 Colors apply to all placements of the logical volume and are saved as `bds_vrgba` GDML auxiliary metadata. Other GDML viewers may not interpret this visualization metadata.
 
-Use **Edit → Insert Volume...** and select **STL File** or **STEP File** to import CAD geometry. STL coordinates use the selected length unit; STEP dimensions use the units in the file. The selected unit also applies to the placement position, and rotation is entered in degrees. STEP solids are tessellated: by default their assembly hierarchy is retained inside a bounding volume, while **Use flat tessellation** combines the shapes into one solid. The selected material is applied to imported volumes.
+Use **Edit → Insert Volume...** and select **STL File** or **STEP File** to import CAD geometry. STL coordinates use the selected length unit and are centered by bounding box at the local origin by default; uncheck **Center bounding box at local origin** to retain the file coordinates. The position and rotation then place the solid relative to its parent. STEP dimensions use the units in the file. The selected unit also applies to the placement position, and rotation is entered in degrees. STEP solids are tessellated: by default their assembly hierarchy is retained inside a bounding volume, while **Use flat tessellation** combines the shapes into one solid. The selected material is applied to imported volumes.
 
 To view the geometry in 3D: View → View in VTK
 

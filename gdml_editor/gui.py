@@ -842,6 +842,7 @@ class InsertVolumeDialog:
         
         elif shape == "STL File":
             self.add_file_selector("STL File (.stl)", "stl_file")
+            self.add_option_checkbox("Center bounding box at local origin", "center_stl", default=True)
             ttk.Label(self.params_container, text="STL coordinates use the selected length unit.",
                      font=('TkDefaultFont', 8, 'italic'), foreground='gray').pack(pady=5)
     
@@ -912,12 +913,12 @@ class InsertVolumeDialog:
         
         self.param_vars[param_name] = var
     
-    def add_option_checkbox(self, label, param_name):
+    def add_option_checkbox(self, label, param_name, default=False):
         """Add a checkbox option."""
         frame = ttk.Frame(self.params_container)
         frame.pack(fill=tk.X, pady=3)
         
-        var = tk.BooleanVar(value=False)
+        var = tk.BooleanVar(value=default)
         ttk.Checkbutton(frame, text=label, variable=var).pack(side=tk.LEFT, padx=5)
         
         self.param_vars[param_name] = var
@@ -1030,7 +1031,7 @@ class InsertVolumeDialog:
                     messagebox.showerror("Error", "Please select a valid STL file")
                     return
                 
-                lv = self._load_stl_as_volume(stl_file, vol_name, material, lunit)
+                lv = self._load_stl_as_volume(stl_file, vol_name, material, lunit, params['center_stl'])
                 if not lv:
                     return
             
@@ -1183,7 +1184,7 @@ class InsertVolumeDialog:
         root.material = material
         return root
 
-    def _load_stl_as_volume(self, stl_file, vol_name, material, lunit):
+    def _load_stl_as_volume(self, stl_file, vol_name, material, lunit, center):
         """Load an ASCII or binary STL, scaling its unitless coordinates to mm."""
         import pyg4ometry.geant4 as g4
         import pyg4ometry.stl as stl
@@ -1198,6 +1199,9 @@ class InsertVolumeDialog:
         )
         if not reader.facet_list:
             raise ValueError("The STL file contains no triangles")
+        if center:
+            reader.extentCentre()
+            reader.solid.meshtess = reader.facet_list
         return g4.LogicalVolume(reader.getSolid(), material, vol_name, self.registry)
 
 
